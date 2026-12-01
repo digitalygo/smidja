@@ -23,6 +23,7 @@ import (
 	"github.com/digitalygo/smidja/internal/machinetools"
 	"github.com/digitalygo/smidja/internal/managerpackages"
 	"github.com/digitalygo/smidja/internal/managerstate"
+	"github.com/digitalygo/smidja/internal/planinference"
 	"github.com/digitalygo/smidja/internal/privateconfig"
 	"github.com/digitalygo/smidja/internal/prreview"
 )
@@ -42,25 +43,28 @@ type ToolBinding struct {
 }
 
 type Config struct {
-	PRReview             *prreview.Service
-	PackageRuntime       *clientpackages.Runtime
-	LookupEnv            func(string) string
-	ProtectedEnvironment []string
-	Extensions           *extensiontools.Runner
-	Private              *privateconfig.Store
-	Packages             *managerpackages.Store
-	Token                string
-	WorkspaceID          string
-	CEOTeamID            string
-	CEOModel             string
-	ClassifierModel      string
-	SecureCookies        bool
-	Remote               Remote
-	Store                *managerstate.Store
-	Tools                *machinetools.Service
-	Clients              *machineclient.Broker
-	ToolBindings         map[string]ToolBinding
-	WorkflowRuntime      WorkflowRuntime
+	PRReview              *prreview.Service
+	PackageRuntime        *clientpackages.Runtime
+	LookupEnv             func(string) string
+	ProtectedEnvironment  []string
+	Extensions            *extensiontools.Runner
+	Private               *privateconfig.Store
+	Packages              *managerpackages.Store
+	Token                 string
+	WorkspaceID           string
+	CEOTeamID             string
+	CEOModel              string
+	CEOPlanModel          string
+	ClassifierModel       string
+	ChatGPTPlanSimulation bool
+	ManagedTeams          map[string]privateconfig.Team
+	SecureCookies         bool
+	Remote                Remote
+	Store                 *managerstate.Store
+	Tools                 *machinetools.Service
+	Clients               *machineclient.Broker
+	ToolBindings          map[string]ToolBinding
+	WorkflowRuntime       WorkflowRuntime
 }
 
 type loginSession struct {
@@ -68,23 +72,27 @@ type loginSession struct {
 	Expires time.Time
 }
 type Server struct {
-	prReviewMu          sync.Mutex
-	prReviewStatus      map[string]any
-	cfg                 Config
-	handler             http.Handler
-	mu                  sync.Mutex
-	capabilityMu        sync.Mutex
-	packageToolRefs     map[string]map[string]string
-	extensionToolRefs   map[string]string
-	dynamicBindings     map[string]ToolBinding
-	packageUpdateErrors map[string]string
-	sessions            map[string]loginSession
-	pending             map[string]func(context.Context)
-	active              map[string]context.CancelFunc
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	wg                  sync.WaitGroup
-	backgroundWG        sync.WaitGroup
+	prReviewMu           sync.Mutex
+	prReviewStatus       map[string]any
+	cfg                  Config
+	handler              http.Handler
+	mu                   sync.Mutex
+	planAdapter          *planinference.Adapter
+	planDriver           *planinference.SimulatorDriver
+	planTurns            map[string]context.CancelFunc
+	ceoPlanModelExplicit bool
+	capabilityMu         sync.Mutex
+	packageToolRefs      map[string]map[string]string
+	extensionToolRefs    map[string]string
+	dynamicBindings      map[string]ToolBinding
+	packageUpdateErrors  map[string]string
+	sessions             map[string]loginSession
+	pending              map[string]func(context.Context)
+	active               map[string]context.CancelFunc
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	wg                   sync.WaitGroup
+	backgroundWG         sync.WaitGroup
 }
 
 func New(cfg Config) (*Server, error) {
@@ -106,9 +114,43 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ClassifierModel == "" {
 		cfg.ClassifierModel = "openai/gpt-6-luna-decisions"
 	}
+	ceoPlanModelExplicit := cfg.CEOPlanModel != ""
+	if cfg.CEOPlanModel != "" {
+		if err := envai.ValidateTurnModel(cfg.CEOPlanModel); err != nil {
+			return nil, errors.New("ceo_plan_model must be an exact non-empty model ID")
+		}
+	}
+	if cfg.ChatGPTPlanSimulation {
+		if cfg.SecureCookies {
+			return nil, errors.New("chatgpt_plan_simulation requires loopback listen without behind_tls_proxy")
+		}
+		if cfg.CEOPlanModel == "" {
+			cfg.CEOPlanModel = planinference.SimulatorSmidrModel
+			ceoPlanModelExplicit = false
+		} else {
+			ceoPlanModelExplicit = true
+		}
+	} else {
+		ceoPlanModelExplicit = cfg.CEOPlanModel != ""
+	}
+	if err := validateManagedTeams(cfg.ManagedTeams); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg.ProtectedEnvironment = append(append([]string(nil), cfg.ProtectedEnvironment...), "SMIDJA_WEBHOOK_SECRET")
-	s := &Server{cfg: cfg, dynamicBindings: map[string]ToolBinding{}, sessions: map[string]loginSession{}, pending: map[string]func(context.Context){}, active: map[string]context.CancelFunc{}, ctx: ctx, cancel: cancel}
+	s := &Server{cfg: cfg, dynamicBindings: map[string]ToolBinding{}, sessions: map[string]loginSession{}, pending: map[string]func(context.Context){}, active: map[string]context.CancelFunc{}, planTurns: map[string]context.CancelFunc{}, ctx: ctx, cancel: cancel, ceoPlanModelExplicit: ceoPlanModelExplicit}
+	if cfg.ChatGPTPlanSimulation {
+		driver := planinference.NewSimulatorDriver(cfg.CEOPlanModel)
+		adapter, adapterErr := planinference.New(driver, driver.Catalog(), planinference.WithSessionProvider(func(context.Context) (planinference.Session, error) {
+			return planinference.Session{Present: true, ExpiresAt: time.Now().Add(time.Hour)}, nil
+		}))
+		if adapterErr != nil {
+			cancel()
+			return nil, adapterErr
+		}
+		s.planDriver = driver
+		s.planAdapter = adapter
+	}
 	if s.cfg.WorkflowRuntime == nil {
 		if remote, ok := cfg.Remote.(NativeRemote); ok {
 			s.cfg.WorkflowRuntime = &nativeWorkflow{server: s, remote: remote}
@@ -155,6 +197,14 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 func (s *Server) Close() {
 	s.cancel()
+	s.mu.Lock()
+	for key, cancel := range s.planTurns {
+		if cancel != nil {
+			cancel()
+		}
+		delete(s.planTurns, key)
+	}
+	s.mu.Unlock()
 	s.wg.Wait()
 	s.backgroundWG.Wait()
 	_ = s.cfg.Clients.Close()

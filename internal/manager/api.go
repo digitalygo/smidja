@@ -96,6 +96,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, result)
+	case r.Method == "GET" && r.URL.Path == "/api/chat-models":
+		s.chatModelsAPI(w, r)
 	case r.Method == "GET" && r.URL.Path == "/api/capabilities":
 		if s.cfg.Remote == nil {
 			writeError(w, 503, errors.New("Envai is not configured"))

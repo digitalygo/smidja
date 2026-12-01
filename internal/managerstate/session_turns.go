@@ -1,6 +1,10 @@
 package managerstate
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/digitalygo/smidja/internal/envai"
+)
 
 func (s *Store) changeSession(e event) (Session, error) {
 	s.mu.Lock()
@@ -12,7 +16,16 @@ func (s *Store) changeSession(e event) (Session, error) {
 }
 
 func (s *Store) StartSessionTurn(id, requestID, text string) (Session, error) {
-	return s.changeSession(event{Type: "session.turn_started", SessionID: id, RequestID: requestID, Text: text})
+	return s.StartSessionTurnWithModel(id, requestID, text, "")
+}
+func (s *Store) StartSessionTurnWithModel(id, requestID, text, model string) (Session, error) {
+	return s.StartSessionTurnWithModelAndSource(id, requestID, text, model, "")
+}
+func (s *Store) StartSessionTurnWithModelAndSource(id, requestID, text, model, source string) (Session, error) {
+	return s.StartSessionTurnWithModelSourceAndRelay(id, requestID, text, model, source, false)
+}
+func (s *Store) StartSessionTurnWithModelSourceAndRelay(id, requestID, text, model, source string, relay bool) (Session, error) {
+	return s.changeSession(event{Type: "session.turn_started", SessionID: id, RequestID: requestID, Text: text, Model: model, Source: source, Relay: relay})
 }
 func (s *Store) AttachSessionTurn(id, requestID, chatID, turnID string) (Session, error) {
 	return s.changeSession(event{Type: "session.turn_attached", SessionID: id, RequestID: requestID, ChatID: chatID, TurnID: turnID})
@@ -53,7 +66,19 @@ func reduceSessionTurn(session *Session, e event) error {
 				return ErrConflict
 			}
 		}
-		session.Turn = &SessionTurn{RequestID: e.RequestID, Status: "submitting"}
+		if e.Source != "" && e.Source != "project" && e.Source != "chatgpt_plan" {
+			return ErrConflict
+		}
+		if e.Source == "chatgpt_plan" && e.Model == "" {
+			return ErrConflict
+		}
+		if e.Relay && e.Source != "project" {
+			return ErrConflict
+		}
+		if e.Model != "" && envai.ValidateTurnModel(e.Model) != nil {
+			return ErrConflict
+		}
+		session.Turn = &SessionTurn{RequestID: e.RequestID, Status: "submitting", Model: e.Model, Source: e.Source, Relay: e.Relay}
 		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-user", Role: "user", Content: e.Text, ChatID: session.ChatID, At: e.At})
 		return nil
 	}

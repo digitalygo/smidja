@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -316,5 +319,329 @@ func TestObserverNativeToolsFailuresAndReconnectRoute(t *testing.T) {
 	w = request(plain, "POST", "/api/sessions/"+plainSession.ID+"/observe", `{}`, ownerHeaders())
 	if w.Code != 503 {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func observingServerInDir(t *testing.T, dir string) (*Server, *observingRemote, managerstate.Session) {
+	t.Helper()
+	remote := &observingRemote{calls: make(chan int64, 8), events: make(chan envai.Event, 8), failures: make(chan error, 8)}
+	store, err := managerstate.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Token: testToken, Store: store, Remote: remote, WorkspaceID: "workspace", CEOTeamID: "ceo"})
+	if err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close(); store.Close() })
+	session := newChatSession(t, s)
+	if _, err := s.cfg.Store.AttachSessionRemote(session.ID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	return s, remote, session
+}
+func startExplicitObserved(t *testing.T, s *Server, id, model string) {
+	t.Helper()
+	if _, err := s.cfg.Store.StartSessionTurnWithModel(id, "request", "message", model); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cfg.Store.AttachSessionTurn(id, "request", "chat", "turn"); err != nil {
+		t.Fatal(err)
+	}
+}
+func assertExplicitObserverClean(t *testing.T, s *Server, dir, id string) {
+	t.Helper()
+	saved := getChat(t, s, id)
+	texts := []string{}
+	if saved.Turn != nil {
+		texts = append(texts, saved.Turn.Reason)
+	}
+	for _, message := range saved.Messages {
+		texts = append(texts, message.Content)
+	}
+	journal, err := os.ReadFile(filepath.Join(dir, "manager.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts = append(texts, string(journal))
+	w := request(s, "GET", "/api/sessions/"+id, "", ownerHeaders())
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	texts = append(texts, w.Body.String())
+	for _, text := range texts {
+		for _, forbidden := range []string{"SENTINEL", "attacker.example"} {
+			if strings.Contains(text, forbidden) {
+				t.Fatal("sentinel persisted or exposed", text)
+			}
+		}
+	}
+}
+
+func TestObserverExplicitStreamErrorSanitized(t *testing.T) {
+	const sentinel = "SENTINEL-SECRET https://attacker.example/leak SENTINEL-TOKEN"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"generic", errors.New(sentinel), "remote chat stream unavailable"},
+		{"unknownCode", &envai.APIError{Status: 500, Code: "SENTINEL-CODE", Message: sentinel}, "remote chat stream unavailable"},
+		{"typedModel", &envai.APIError{Status: 422, Code: "model_unavailable", Message: sentinel}, "model_unavailable"},
+		{"typedStrict", &envai.APIError{Status: 422, Code: "strict_model_unavailable", Message: sentinel}, "strict_model_unavailable"},
+		{"contract", fmt.Errorf("wrap %s: %w", sentinel, envai.ErrContractMismatch), "envai contract mismatch"},
+		{"unsupportedStrict", fmt.Errorf("%w: strict_model %s", envai.ErrUnsupportedFeature, sentinel), "strict_model unavailable"},
+		{"unsupportedOverride", fmt.Errorf("%w: turn_model_override %s", envai.ErrUnsupportedFeature, sentinel), "turn_model_override unavailable"},
+		{"replay", fmt.Errorf("%w %s", envai.ErrReplayGap, sentinel), "envai replay gap or reset"},
+		{"interrupted", fmt.Errorf("%w %s", envai.ErrStreamInterrupted, sentinel), "envai stream interrupted before terminal event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s, remote, session := observingServerInDir(t, dir)
+			startExplicitObserved(t, s, session.ID, "vendor/model")
+			if !s.observeSession(session.ID) {
+				t.Fatal("observer unavailable")
+			}
+			<-remote.calls
+			remote.failures <- tc.err
+			awaitWatch(t, func() bool { return getChat(t, s, session.ID).Turn.Status == managerstate.Paused })
+			saved := getChat(t, s, session.ID)
+			if !strings.Contains(saved.Turn.Reason, tc.want) {
+				t.Fatal(saved.Turn.Reason)
+			}
+			if saved.Turn.Model != "vendor/model" || saved.Turn.RequestID != "request" {
+				t.Fatal(saved.Turn)
+			}
+			var system string
+			for _, message := range saved.Messages {
+				if message.Role == "system" {
+					system = message.Content
+				}
+			}
+			if !strings.Contains(system, tc.want) || !strings.Contains(system, "explicit recovery") {
+				t.Fatal(system)
+			}
+			if err := s.observeEvent(context.Background(), session.ID, rootOutput(1, "turn", "late")); err == nil {
+				t.Fatal("paused turn silently consumed")
+			}
+			if getChat(t, s, session.ID).LastSequence != 0 {
+				t.Fatal("cursor advanced for paused turn")
+			}
+			assertExplicitObserverClean(t, s, dir, session.ID)
+		})
+	}
+}
+
+func TestObserverExplicitTurnFailedSanitized(t *testing.T) {
+	const sentinel = "SENTINEL-SECRET https://attacker.example/leak SENTINEL-TOKEN"
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"typedFlat", `{"code":"model_incompatible","message":"` + sentinel + `"}`, "model_incompatible"},
+		{"typedNested", `{"error":{"code":"unknown_model","message":"` + sentinel + `"}}`, "unknown_model"},
+		{"unknownCode", `{"code":"SENTINEL-CODE","message":"` + sentinel + `"}`, "unknown native turn failure"},
+		{"stringError", `{"error":"` + sentinel + `"}`, "unknown native turn failure"},
+		{"rawSentinel", sentinel, "unknown native turn failure"},
+		{"empty", `{}`, "unknown native turn failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s, _, session := observingServerInDir(t, dir)
+			startExplicitObserved(t, s, session.ID, "vendor/model")
+			event := watchEvent(1, "turn", "turn.failed")
+			event.Data = json.RawMessage(tc.data)
+			if err := s.observeEvent(context.Background(), session.ID, event); err != nil {
+				t.Fatal(err)
+			}
+			saved := getChat(t, s, session.ID)
+			if saved.Turn.Status != managerstate.Paused || !strings.Contains(saved.Turn.Reason, tc.want) {
+				t.Fatal(saved.Turn)
+			}
+			if saved.Turn.Model != "vendor/model" || saved.Turn.RequestID != "request" {
+				t.Fatal(saved.Turn)
+			}
+			if len(saved.Messages) != 1 || saved.LastSequence != 1 {
+				t.Fatal(saved.Messages, saved.LastSequence)
+			}
+			assertExplicitObserverClean(t, s, dir, session.ID)
+		})
+	}
+}
+
+func TestObserverExplicitNonMatchingEventsDoNotPause(t *testing.T) {
+	const sentinel = "SENTINEL-SECRET https://attacker.example/leak SENTINEL-TOKEN"
+	dir := t.TempDir()
+	s, _, session := observingServerInDir(t, dir)
+	startExplicitObserved(t, s, session.ID, "vendor/model")
+	event := watchEvent(1, "other-turn", "turn.failed")
+	event.Data = json.RawMessage(`{"code":"model_unavailable","message":"` + sentinel + `"}`)
+	if err := s.observeEvent(context.Background(), session.ID, event); err != nil {
+		t.Fatal(err)
+	}
+	saved := getChat(t, s, session.ID)
+	if saved.Turn.Status != managerstate.Running || saved.Turn.Reason != "" || saved.LastSequence != 1 {
+		t.Fatal(saved.Turn, saved.LastSequence)
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+	child := rootOutput(2, "turn", sentinel)
+	parent := "parent"
+	child.Agent.ParentID = &parent
+	if err := s.observeEvent(context.Background(), session.ID, child); err != nil {
+		t.Fatal(err)
+	}
+	saved = getChat(t, s, session.ID)
+	if saved.Turn.Status != managerstate.Running || saved.Turn.OutputRecorded || len(saved.Messages) != 1 {
+		t.Fatal(saved.Turn, saved.Messages)
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+	detached := watchEvent(3, "", "task.event")
+	detached.Data = json.RawMessage(`{"event_type":"agent.text.done","task_id":"task","note":"` + sentinel + `"}`)
+	if err := s.observeEvent(context.Background(), session.ID, detached); err != nil {
+		t.Fatal(err)
+	}
+	if getChat(t, s, session.ID).Turn.Status != managerstate.Running {
+		t.Fatal("detached event paused explicit turn")
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+	wrongChat := watchEvent(4, "turn", "turn.failed")
+	wrongChat.ChatID = "other"
+	wrongChat.Data = json.RawMessage(`{"code":"model_unavailable","message":"` + sentinel + `"}`)
+	if err := s.observeEvent(context.Background(), session.ID, wrongChat); err == nil {
+		t.Fatal("wrong chat accepted")
+	}
+	saved = getChat(t, s, session.ID)
+	if saved.Turn.Status != managerstate.Running || saved.LastSequence != 3 {
+		t.Fatal(saved.Turn, saved.LastSequence)
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+	if err := s.observeEvent(context.Background(), session.ID, rootOutput(4, "turn", "done")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.observeEvent(context.Background(), session.ID, watchEvent(5, "turn", "turn.completed")); err != nil {
+		t.Fatal(err)
+	}
+	failed := watchEvent(6, "turn", "turn.failed")
+	failed.Data = json.RawMessage(`{"code":"model_unavailable","message":"` + sentinel + `"}`)
+	if err := s.observeEvent(context.Background(), session.ID, failed); err != nil {
+		t.Fatal(err)
+	}
+	saved = getChat(t, s, session.ID)
+	if saved.Turn.Status != managerstate.Completed || saved.Turn.Reason != "" || saved.LastSequence != 6 {
+		t.Fatal(saved.Turn, saved.LastSequence)
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+	blank := newChatSession(t, s)
+	if _, err := s.cfg.Store.AttachSessionRemote(blank.ID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	orphan := watchEvent(1, "turn", "turn.failed")
+	orphan.Data = json.RawMessage(`{"code":"model_unavailable","message":"` + sentinel + `"}`)
+	if err := s.observeEvent(context.Background(), blank.ID, orphan); err != nil {
+		t.Fatal(err)
+	}
+	if getChat(t, s, blank.ID).Turn != nil {
+		t.Fatal("orphan failure created turn")
+	}
+	assertExplicitObserverClean(t, s, dir, blank.ID)
+}
+
+func TestObserverExplicitStreamErrorAfterCompletionSanitizesAppendOnly(t *testing.T) {
+	const sentinel = "SENTINEL-SECRET https://attacker.example/leak SENTINEL-TOKEN"
+	dir := t.TempDir()
+	s, remote, session := observingServerInDir(t, dir)
+	startExplicitObserved(t, s, session.ID, "vendor/model")
+	if !s.observeSession(session.ID) {
+		t.Fatal("observer unavailable")
+	}
+	<-remote.calls
+	remote.events <- rootOutput(1, "turn", "done")
+	remote.events <- watchEvent(2, "turn", "turn.completed")
+	awaitWatch(t, func() bool { return getChat(t, s, session.ID).Turn.Status == managerstate.Completed })
+	remote.failures <- errors.New(sentinel)
+	awaitWatch(t, func() bool {
+		for _, message := range getChat(t, s, session.ID).Messages {
+			if message.Role == "system" {
+				return true
+			}
+		}
+		return false
+	})
+	saved := getChat(t, s, session.ID)
+	if saved.Turn.Status != managerstate.Completed || saved.Turn.Reason != "" {
+		t.Fatal(saved.Turn)
+	}
+	var system string
+	for _, message := range saved.Messages {
+		if message.Role == "system" {
+			system = message.Content
+		}
+	}
+	if !strings.Contains(system, "remote chat stream unavailable") || !strings.Contains(system, "explicit recovery") {
+		t.Fatal(system)
+	}
+	assertExplicitObserverClean(t, s, dir, session.ID)
+}
+
+func TestObserverOrdinaryStreamAndTurnFailedPreserved(t *testing.T) {
+	const sentinel = "SENTINEL-SECRET https://attacker.example/leak SENTINEL-TOKEN"
+	s, remote, session := observingServer(t)
+	startObserved(t, s, session.ID)
+	if !s.observeSession(session.ID) {
+		t.Fatal("observer unavailable")
+	}
+	<-remote.calls
+	remote.failures <- errors.New(sentinel)
+	awaitWatch(t, func() bool { return getChat(t, s, session.ID).Turn.Status == managerstate.Paused })
+	saved := getChat(t, s, session.ID)
+	if !strings.Contains(saved.Turn.Reason, sentinel) {
+		t.Fatal(saved.Turn.Reason)
+	}
+	var system string
+	for _, message := range saved.Messages {
+		if message.Role == "system" {
+			system = message.Content
+		}
+	}
+	if !strings.Contains(system, sentinel) || !strings.Contains(system, "explicit recovery") {
+		t.Fatal(system)
+	}
+	s2, remote2, session2 := observingServer(t)
+	startObserved(t, s2, session2.ID)
+	event := watchEvent(1, "turn", "turn.failed")
+	event.Data = json.RawMessage(`{"error":"` + sentinel + `"}`)
+	if err := s2.observeEvent(context.Background(), session2.ID, event); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(getChat(t, s2, session2.ID).Turn.Reason, sentinel) {
+		t.Fatal(getChat(t, s2, session2.ID).Turn.Reason)
+	}
+	blank := newChatSession(t, s2)
+	if _, err := s2.cfg.Store.AttachSessionRemote(blank.ID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if !s2.observeSession(blank.ID) {
+		t.Fatal("observer unavailable")
+	}
+	<-remote2.calls
+	remote2.failures <- errors.New(sentinel)
+	awaitWatch(t, func() bool {
+		for _, message := range getChat(t, s2, blank.ID).Messages {
+			if message.Role == "system" {
+				return true
+			}
+		}
+		return false
+	})
+	var blankSystem string
+	for _, message := range getChat(t, s2, blank.ID).Messages {
+		if message.Role == "system" {
+			blankSystem = message.Content
+		}
+	}
+	if !strings.Contains(blankSystem, sentinel) {
+		t.Fatal(blankSystem)
 	}
 }

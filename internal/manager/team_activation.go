@@ -15,11 +15,24 @@ import (
 	"github.com/digitalygo/smidja/internal/privateconfig"
 )
 
+func pairedClientNativeToolsError(team privateconfig.Team) error {
+	for _, agent := range team.Agents {
+		if len(agent.NativeTools) != 0 {
+			return errors.New("paired client Lid must not enable native tools")
+		}
+	}
+	return nil
+}
 func (s *Server) materialize(ctx context.Context, id, revision string, team privateconfig.Team) (TeamMaterialization, error) {
 	return s.materializeOwner(ctx, "manager", id, revision, team)
 }
 func (s *Server) materializeOwner(ctx context.Context, owner, id, revision string, team privateconfig.Team, pinned ...map[string]json.RawMessage) (TeamMaterialization, error) {
 	var result TeamMaterialization
+	if owner != "manager" {
+		if err := pairedClientNativeToolsError(team); err != nil {
+			return result, err
+		}
+	}
 	remote, ok := s.cfg.Remote.(TeamMaterializer)
 	if !ok {
 		return result, errors.New("remote Lid materialization unavailable")
@@ -109,6 +122,10 @@ func (s *Server) materializeOwner(ctx context.Context, owner, id, revision strin
 	return result, err
 }
 func (s *Server) ensureTeam(ctx context.Context, ref string) (string, error) {
+	if team, ok := s.cfg.ManagedTeams[ref]; ok {
+		result, err := s.materialize(ctx, ref, "managed", team)
+		return result.TeamID, err
+	}
 	if strings.HasPrefix(ref, "client:") {
 		owner, id, err := parseClientReference(ref)
 		if err != nil {
@@ -122,6 +139,9 @@ func (s *Server) ensureTeam(ctx context.Context, ref string) (string, error) {
 			if definition.ID == id {
 				var team privateconfig.Team
 				if err = json.Unmarshal(definition.Definition, &team); err != nil {
+					return "", err
+				}
+				if err = pairedClientNativeToolsError(team); err != nil {
 					return "", err
 				}
 				result, err := s.materializeOwner(ctx, owner, ref, definition.Package.Version+"+"+definition.Package.Digest, team)
@@ -185,8 +205,14 @@ func (s *Server) ensureWorkflowTeam(ctx context.Context, workflow managerstate.W
 		if err := json.Unmarshal(data, &team); err != nil {
 			return "", err
 		}
+		if teamHasPlanSource(team) {
+			return "", errors.New("plan model source is not supported in Verk flows")
+		}
 		owner := "manager"
 		if workflow.ClientID != "" {
+			if err := pairedClientNativeToolsError(team); err != nil {
+				return "", err
+			}
 			owner = workflow.ClientID
 			if _, err := s.onlineClient(owner); err != nil {
 				return "", err
@@ -194,6 +220,9 @@ func (s *Server) ensureWorkflowTeam(ctx context.Context, workflow managerstate.W
 		}
 		result, err := s.materializeOwner(ctx, owner, ref, workflow.Version, team, workflow.ToolDefinitions)
 		return result.TeamID, err
+	}
+	if team, ok := s.cfg.ManagedTeams[ref]; ok && teamHasPlanSource(team) {
+		return "", errors.New("plan model source is not supported in Verk flows")
 	}
 	return s.ensureTeam(ctx, ref)
 }

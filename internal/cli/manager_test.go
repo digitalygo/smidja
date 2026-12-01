@@ -24,6 +24,8 @@ func serviceDeps() *Deps {
 			return "private-api-key"
 		case "CLIENT":
 			return strings.Repeat("c", 32)
+		case "SIMULATOR":
+			return "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 		case "HOME":
 			return "/tmp"
 		case "PATH":

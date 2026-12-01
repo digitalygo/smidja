@@ -1,0 +1,15 @@
+{
+  "listen": "127.0.0.1:8787",
+  "state_dir": "/home/your-user/.smidja-manager",
+  "token_env": "SMIDJA_MANAGER_TOKEN",
+  "envai_url": "https://your-envai-instance.example",
+  "envai_key_env": "ENVAI_API_KEY",
+  "workspace_id": "your-workspace-id",
+  "ceo_team_id": "simulation_team_id_from_manager_setup",
+  "ceo_model": "openai/gpt-6.1-terra",
+  "classifier_model": "openai/gpt-6-luna-decisions",
+  "chatgpt_plan_simulation": true,
+  "ceo_plan_model": "simulated-smidr",
+  "simulator_device_token_env": "SMIDJA_SIMULATOR_DEVICE_TOKEN",
+  "clients": [{"id": "laptop", "name": "My laptop", "token_env": "SMIDJA_LAPTOP_TOKEN"}]
+}

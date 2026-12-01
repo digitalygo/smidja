@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/digitalygo/smidja/internal/envai"
@@ -23,6 +24,17 @@ func (s *Server) teamCatalog(ctx context.Context) ([]map[string]any, error) {
 				continue
 			}
 			result = append(result, map[string]any{"id": team.ID, "name": team.Name, "origin": "envai", "description": team.Description, "members": team.Members, "orchestrator_id": team.OrchestratorID})
+		}
+	}
+	if len(s.cfg.ManagedTeams) > 0 {
+		ids := make([]string, 0, len(s.cfg.ManagedTeams))
+		for id := range s.cfg.ManagedTeams {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			team := s.cfg.ManagedTeams[id]
+			result = append(result, map[string]any{"id": id, "name": team.Name, "origin": "managed", "description": team.Description, "agents": catalogAgents(team.Agents)})
 		}
 	}
 	if s.cfg.Private != nil {
@@ -142,7 +154,7 @@ func (s *Server) delegateTeam(ctx context.Context, chatID, turnID, eventID, team
 func catalogAgents(agents []privateconfig.Agent) []map[string]any {
 	result := make([]map[string]any, 0, len(agents))
 	for _, agent := range agents {
-		result = append(result, map[string]any{"name": agent.Name, "model": agent.Model, "tools": agent.Tools})
+		result = append(result, map[string]any{"name": agent.Name, "model": agent.Model, "model_source": agent.EffectiveModelSource(), "tools": agent.Tools})
 	}
 	return result
 }

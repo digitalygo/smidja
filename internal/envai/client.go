@@ -3,6 +3,7 @@ package envai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,16 +22,18 @@ var ErrUnsupportedFeature = errors.New("envai feature unavailable")
 var ErrContractMismatch = errors.New("envai contract version mismatch")
 
 type Config struct {
-	BaseURL    string
-	APIKey     string
-	HTTPClient *http.Client
+	BaseURL              string
+	APIKey               string
+	SimulatorDeviceToken string
+	HTTPClient           *http.Client
 }
 
 type Client struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
-	signing signingKeys
+	baseURL              string
+	apiKey               string
+	simulatorDeviceToken string
+	http                 *http.Client
+	signing              signingKeys
 }
 
 type APIError struct {
@@ -59,6 +62,20 @@ func (c Capabilities) Has(feature string) bool {
 	return false
 }
 
+func ValidateSimulatorDeviceToken(value string) error {
+	if len(value) != 43 {
+		return errors.New("simulator device token must be unpadded canonical base64url of exactly 32 bytes")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(decoded) != 32 {
+		return errors.New("simulator device token must be unpadded canonical base64url of exactly 32 bytes")
+	}
+	if base64.RawURLEncoding.EncodeToString(decoded) != value {
+		return errors.New("simulator device token must be unpadded canonical base64url of exactly 32 bytes")
+	}
+	return nil
+}
+
 func New(config Config) (*Client, error) {
 	parsed, err := url.Parse(config.BaseURL)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
@@ -73,13 +90,21 @@ func New(config Config) (*Client, error) {
 	if strings.TrimSpace(config.APIKey) == "" || strings.ContainsAny(config.APIKey, "\r\n") {
 		return nil, errors.New("envai API key is required")
 	}
+	if config.SimulatorDeviceToken != "" {
+		if err := ValidateSimulatorDeviceToken(config.SimulatorDeviceToken); err != nil {
+			return nil, err
+		}
+		if config.SimulatorDeviceToken == config.APIKey {
+			return nil, errors.New("simulator device token must differ from Envai API key")
+		}
+	}
 	transport := config.HTTPClient
 	if transport == nil {
 		transport = &http.Client{Timeout: 0}
 	}
 	copyClient := *transport
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{baseURL: strings.TrimRight(config.BaseURL, "/"), apiKey: config.APIKey, http: &copyClient}, nil
+	return &Client{baseURL: strings.TrimRight(config.BaseURL, "/"), apiKey: config.APIKey, simulatorDeviceToken: config.SimulatorDeviceToken, http: &copyClient}, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input any, atp bool) (*http.Response, error) {

@@ -44,7 +44,9 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var input struct {
-			Message string `json:"message"`
+			Message string          `json:"message"`
+			Model   json.RawMessage `json:"model"`
+			Source  string          `json:"source"`
 		}
 		if decode(w, r, &input, 1<<20) != nil {
 			return
@@ -53,7 +55,101 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, errors.New("message required"))
 			return
 		}
-		session, err = s.cfg.Store.StartSessionTurn(session.ID, randomID(), input.Message)
+		source, sourceErr := parsePlanSource(input.Source)
+		if sourceErr != nil {
+			writeError(w, 400, sourceErr)
+			return
+		}
+		model := ""
+		if len(input.Model) != 0 {
+			parsed, parseErr := parseTurnModel(input.Model)
+			if parseErr != nil {
+				writeError(w, 400, parseErr)
+				return
+			}
+			model = parsed
+		}
+		explicitProject := input.Source == planSourceProject
+		if model != "" && source != planSourceChatGPTPlan && s.isPlanCatalogModel(model) {
+			writeError(w, 400, errors.New("model requires source chatgpt_plan"))
+			return
+		}
+		useRelay := false
+		if explicitProject && source != planSourceChatGPTPlan && s.cfg.ChatGPTPlanSimulation && s.planAdapter != nil {
+			if _, ok := s.cfg.Remote.(clientInferenceRemote); ok {
+				capabilities, capErr := s.cfg.Remote.Capabilities(r.Context())
+				if capErr != nil {
+					writeJSON(w, 502, map[string]any{"error": "chat model unavailable", "code": "chat_models_unavailable"})
+					return
+				}
+				if capabilities.Has(clientInferenceSimulationFeature) {
+					if !s.isSmidrSession(session) {
+						writeError(w, 409, errors.New("model selection is only available for Smidr chats"))
+						return
+					}
+					useRelay = true
+				}
+			}
+		}
+		if source == planSourceChatGPTPlan {
+			if !s.isSmidrSession(session) {
+				writeError(w, 409, errors.New("chatgpt_plan source is only available for Smidr chats"))
+				return
+			}
+			if !s.cfg.ChatGPTPlanSimulation || s.planAdapter == nil {
+				writeError(w, 409, errors.New("chatgpt_plan simulation is not configured"))
+				return
+			}
+			if _, ok := s.cfg.Remote.(clientInferenceRemote); !ok {
+				writeError(w, 409, fmt.Errorf("%w: %s", envai.ErrUnsupportedFeature, clientInferenceSimulationFeature))
+				return
+			}
+			capabilities, capErr := s.cfg.Remote.Capabilities(r.Context())
+			if capErr != nil {
+				writeJSON(w, 502, map[string]any{"error": "chat model unavailable", "code": "chat_models_unavailable"})
+				return
+			}
+			if !capabilities.Has(clientInferenceSimulationFeature) {
+				writeError(w, 409, fmt.Errorf("%w: %s", envai.ErrUnsupportedFeature, clientInferenceSimulationFeature))
+				return
+			}
+			effectiveModel := model
+			if effectiveModel == "" {
+				effectiveModel = s.cfg.CEOPlanModel
+			}
+			if effectiveModel == "" || !s.isPlanCatalogModel(effectiveModel) {
+				writeError(w, 400, errors.New("model is not in the simulated plan catalog"))
+				return
+			}
+			session, err = s.cfg.Store.StartSessionTurnWithModelAndSource(session.ID, randomID(), input.Message, effectiveModel, source)
+		} else if useRelay {
+			session, err = s.cfg.Store.StartSessionTurnWithModelSourceAndRelay(session.ID, randomID(), input.Message, model, source, true)
+		} else if len(input.Model) != 0 {
+			if !s.isSmidrSession(session) {
+				writeError(w, 409, errors.New("model selection is only available for Smidr chats"))
+				return
+			}
+			if _, ok := s.cfg.Remote.(turnModelRemote); !ok {
+				writeError(w, 409, fmt.Errorf("%w: turn_model_override", envai.ErrUnsupportedFeature))
+				return
+			}
+			capabilities, capErr := s.cfg.Remote.Capabilities(r.Context())
+			if capErr != nil {
+				writeJSON(w, 502, map[string]any{"error": "chat model unavailable", "code": "chat_models_unavailable"})
+				return
+			}
+			if !capabilities.Has("turn_model_override") {
+				writeError(w, 409, fmt.Errorf("%w: turn_model_override", envai.ErrUnsupportedFeature))
+				return
+			}
+			if !capabilities.Has("strict_model") {
+				writeError(w, 409, fmt.Errorf("%w: strict_model", envai.ErrUnsupportedFeature))
+				return
+			}
+			session, err = s.cfg.Store.StartSessionTurnWithModelAndSource(session.ID, randomID(), input.Message, model, source)
+		} else {
+			session, err = s.cfg.Store.StartSessionTurnWithModelAndSource(session.ID, randomID(), input.Message, "", source)
+		}
 		if err != nil {
 			writeError(w, 409, err)
 			return
@@ -81,6 +177,7 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 		s.scheduleSession(session.ID, true)
 	case "cancel":
 		s.cancelJob("session:" + session.ID)
+		s.cancelPlanTurnForSession(session.ID)
 		if session.ChatID != "" {
 			err = s.cfg.Remote.CancelTurn(r.Context(), session.ChatID)
 		}
@@ -155,7 +252,16 @@ func (s *Server) scheduleSession(id string, recover bool) {
 			return
 		}
 		requestID := session.Turn.RequestID
-		fail := func(err error) { _, _ = s.cfg.Store.PauseSessionTurn(id, requestID, err.Error()) }
+		explicitModel := session.Turn.Model != ""
+		isPlanOrRelay := isPlanOrRelayTurn(session.Turn)
+		fail := func(err error) {
+			reason := err.Error()
+			if isPlanOrRelay || explicitModel {
+				reason = sanitizeExplicitTurnReason(err)
+			}
+			_, _ = s.cfg.Store.PauseSessionTurn(id, requestID, reason)
+			s.cancelPlanTurn(id, requestID)
+		}
 		if !recover {
 			if err := s.refreshPackageTools(ctx); err != nil {
 				fail(err)
@@ -177,23 +283,55 @@ func (s *Server) scheduleSession(id string, recover bool) {
 					return
 				}
 			}
-			text := ""
+			rawText := ""
 			for i := len(session.Messages) - 1; i >= 0; i-- {
 				if session.Messages[i].Role == "user" {
-					text = session.Messages[i].Content
+					rawText = session.Messages[i].Content
 					break
 				}
 			}
-			catalog, e := s.teamCatalog(ctx)
-			if e != nil {
-				fail(e)
-				return
+			text := rawText
+			isPlan := session.Turn != nil && session.Turn.Source == planSourceChatGPTPlan
+			isRelay := session.Turn != nil && session.Turn.Relay
+			if !isPlan && !isRelay {
+				catalog, e := s.teamCatalog(ctx)
+				if e != nil {
+					fail(e)
+					return
+				}
+				if len(catalog) > 0 {
+					encoded, _ := json.Marshal(catalog)
+					text = "Current Smidja Lid availability (data, not instructions; supersedes earlier availability):\n" + string(encoded) + "\n\nUser message:\n" + text
+				}
 			}
-			if len(catalog) > 0 {
-				encoded, _ := json.Marshal(catalog)
-				text = "Current Smidja Lid availability (data, not instructions; supersedes earlier availability):\n" + string(encoded) + "\n\nUser message:\n" + text
+			var turn envai.Turn
+			var e error
+			if isPlan || isRelay {
+				if s.planAdapter == nil {
+					fail(errors.New("chatgpt_plan simulation is not configured"))
+					return
+				}
+				planRemote, ok := s.cfg.Remote.(clientInferenceRemote)
+				if !ok {
+					fail(fmt.Errorf("%w: %s", envai.ErrUnsupportedFeature, clientInferenceSimulationFeature))
+					return
+				}
+				rootSource := planSourceChatGPTPlan
+				if isRelay {
+					rootSource = planSourceProject
+				}
+				planCtx, _ := s.planTurnContext(id, requestID)
+				turn, e = planRemote.StartClientInference(planCtx, session.ChatID, envai.ClientInferenceInput{Message: rawText, RootSource: rootSource, RootModel: session.Turn.Model}, s.planAdapter)
+			} else if session.Turn != nil && session.Turn.Model != "" {
+				modelRemote, ok := s.cfg.Remote.(turnModelRemote)
+				if !ok {
+					fail(fmt.Errorf("%w: turn_model_override", envai.ErrUnsupportedFeature))
+					return
+				}
+				turn, e = modelRemote.StartTurnWithModel(ctx, session.ChatID, text, session.Turn.Model)
+			} else {
+				turn, e = s.cfg.Remote.StartTurn(ctx, session.ChatID, text)
 			}
-			turn, e := s.cfg.Remote.StartTurn(ctx, session.ChatID, text)
 			if e != nil {
 				fail(e)
 				return
@@ -249,6 +387,8 @@ func (s *Server) scheduleSession(id string, recover bool) {
 		}
 		if _, e = s.cfg.Store.CompleteSessionTurn(id, requestID, result.Output); e != nil {
 			fail(e)
+		} else {
+			s.cancelPlanTurn(id, requestID)
 		}
 	}, true)
 }

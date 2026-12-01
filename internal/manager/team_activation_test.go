@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/digitalygo/smidja/internal/machineclient"
 	"github.com/digitalygo/smidja/internal/managerpackages"
 	"github.com/digitalygo/smidja/internal/managerstate"
 	"github.com/digitalygo/smidja/internal/privateconfig"
@@ -317,5 +319,70 @@ func TestStartupPausesUncertainRunningAndStartsQueued(t *testing.T) {
 		if started.ID != queued.ID {
 			t.Fatal("uncertain phase automatically rerun", started.ID)
 		}
+	}
+}
+func TestPairedClientNativeToolsRejectedWithoutMutation(t *testing.T) {
+	broker := machineclient.NewBroker(machineclient.BrokerConfig{InventoryPath: filepath.Join(t.TempDir(), "inventory.json")})
+	inventory := capabilityInventory()
+	var team privateconfig.Team
+	if err := json.Unmarshal(inventory.TeamDefinitions[0].Definition, &team); err != nil {
+		t.Fatal(err)
+	}
+	team.Agents[0].NativeTools = []string{"calculator"}
+	raw, err := json.Marshal(team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory.TeamDefinitions[0].Definition = raw
+	var workflow managerstate.Workflow
+	if err := json.Unmarshal(inventory.WorkflowDefinitions[0].Definition, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	workflow.TeamDefinitions["example.coding/reviewers"] = raw
+	workflowRaw, err := json.Marshal(workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory.WorkflowDefinitions[0].Definition = workflowRaw
+	connectCapability(t, broker, "laptop", inventory)
+	remote := &capabilityRemote{}
+	s := testServer(t, func(c *Config) { c.Clients = broker; c.Remote = remote; c.CEOTeamID = "ceo" })
+	if _, err := s.ensureTeam(context.Background(), clientReference("laptop", "example.coding/reviewers")); err == nil {
+		t.Fatal("paired client Lid with native tools accepted")
+	}
+	if remote.calls != 0 || len(remote.agents) != 0 || len(remote.registered) != 0 || len(s.packageToolRefs) != 0 {
+		t.Fatalf("paired client Lid mutated remote before rejection calls=%d agents=%d registered=%d", remote.calls, len(remote.agents), len(remote.registered))
+	}
+	clientWorkflow, err := s.clientWorkflow(clientReference("laptop", "example.coding/review"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ensureWorkflowTeam(context.Background(), clientWorkflow, "example.coding/reviewers"); err == nil {
+		t.Fatal("paired client workflow Lid with native tools accepted")
+	}
+	if remote.calls != 0 || len(remote.agents) != 0 || len(remote.registered) != 0 || len(s.packageToolRefs) != 0 {
+		t.Fatalf("paired client workflow mutated remote before rejection calls=%d agents=%d registered=%d", remote.calls, len(remote.agents), len(remote.registered))
+	}
+}
+func TestPrivateNativeToolsRestrictedToCalculator(t *testing.T) {
+	catalog := privateCatalog(t)
+	team := activationTeam("model")
+	team.Agents[0].NativeTools = []string{"cron"}
+	savePrivate(t, catalog, "private:reviewers", "team", 0, team)
+	remote := &activatingRemote{}
+	s := testServer(t, func(c *Config) { c.Remote = remote; c.Private = catalog })
+	if _, err := s.ensureTeam(context.Background(), "private:reviewers"); err == nil {
+		t.Fatal("private Lid with cron native tool accepted")
+	}
+	if remote.calls != 0 || len(remote.agents) != 0 {
+		t.Fatalf("private Lid mutated remote before rejection calls=%d agents=%d", remote.calls, len(remote.agents))
+	}
+	team.Agents[0].NativeTools = []string{"calculator"}
+	savePrivate(t, catalog, "private:reviewers", "team", 1, team)
+	if _, err := s.ensureTeam(context.Background(), "private:reviewers"); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.agents) != 1 || len(remote.agents[0].ToolsEnabled) != 1 || remote.agents[0].ToolsEnabled[0].Name != "calculator" {
+		t.Fatalf("private calculator agents = %+v", remote.agents)
 	}
 }

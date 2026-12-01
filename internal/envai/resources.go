@@ -1,10 +1,12 @@
 package envai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 type TeamMember struct {
@@ -92,6 +94,17 @@ func (c *Client) ListChats(ctx context.Context, workspaceID string) ([]Chat, err
 }
 
 func (c *Client) StartTurn(ctx context.Context, chatID, message string) (Turn, error) {
+	return c.startTurn(ctx, chatID, message, "")
+}
+
+func (c *Client) StartTurnWithModel(ctx context.Context, chatID, message, model string) (Turn, error) {
+	if err := ValidateTurnModel(model); err != nil {
+		return Turn{}, err
+	}
+	return c.startTurn(ctx, chatID, message, model)
+}
+
+func (c *Client) startTurn(ctx context.Context, chatID, message, model string) (Turn, error) {
 	var result Turn
 	chat, err := identifier(chatID)
 	if err != nil {
@@ -100,17 +113,38 @@ func (c *Client) StartTurn(ctx context.Context, chatID, message string) (Turn, e
 	if message == "" {
 		return result, errors.New("message is required")
 	}
-	if err = c.RequireFeatures(ctx, "strict_model"); err != nil {
+	if model != "" {
+		if err = c.RequireFeatures(ctx, "strict_model", "turn_model_override"); err != nil {
+			return result, err
+		}
+	} else if err = c.RequireFeatures(ctx, "strict_model"); err != nil {
 		return result, err
 	}
-	err = c.json(ctx, http.MethodPost, "/api/v1/atp/v3/chats/"+chat+"/messages", struct {
+	path := "/api/v1/atp/v3/chats/" + chat + "/messages"
+	if model != "" {
+		path = "/api/v1/atp/v3/chats/" + chat + "/messages-with-model"
+	}
+	err = c.json(ctx, http.MethodPost, path, struct {
 		Message     string `json:"message"`
 		StrictModel bool   `json:"strict_model"`
-	}{message, true}, &result, true)
+		Model       string `json:"model,omitempty"`
+	}{message, true, model}, &result, true)
 	if err == nil && result.TurnID == "" {
 		err = errors.New("envai accepted response has no turn ID; outcome unknown")
 	}
 	return result, err
+}
+
+func ValidateTurnModel(model string) error {
+	if model == "" || model != strings.TrimSpace(model) || strings.ContainsAny(model, " \t\r\n") || len(model) > 512 {
+		return errors.New("model must be an exact non-empty model ID without surrounding whitespace")
+	}
+	for _, r := range model {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("model must be an exact non-empty model ID without surrounding whitespace")
+		}
+	}
+	return nil
 }
 
 func (c *Client) CancelTurn(ctx context.Context, chatID string) error {
@@ -167,6 +201,9 @@ type Signature struct {
 type ToolReference struct {
 	Name string `json:"name"`
 }
+
+const PlanModelConfigKey = "smidja_plan_model"
+
 type AgentInput struct {
 	Name                 string          `json:"name"`
 	Description          string          `json:"description,omitempty"`
@@ -175,10 +212,52 @@ type AgentInput struct {
 	Mode                 string          `json:"mode"`
 	ToolsEnabled         []ToolReference `json:"tools_enabled,omitempty"`
 	ExternalToolsEnabled []ToolReference `json:"external_tools_enabled,omitempty"`
+	Permissions          map[string]bool `json:"permissions,omitempty"`
+	Config               map[string]any  `json:"config,omitempty"`
 }
 type AgentDefinition struct {
 	ID string `json:"id"`
 	AgentInput
+}
+
+type emptyArrayMap[T any] map[string]T
+
+func (m *emptyArrayMap[T]) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(data, &items); err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			*m = nil
+			return nil
+		}
+	}
+	var plain map[string]T
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return err
+	}
+	*m = plain
+	return nil
+}
+
+func (d *AgentDefinition) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	type definition AgentDefinition
+	var raw struct {
+		definition
+		Permissions emptyArrayMap[bool] `json:"permissions"`
+		Config      emptyArrayMap[any]  `json:"config"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*d = AgentDefinition(raw.definition)
+	d.Permissions = map[string]bool(raw.Permissions)
+	d.Config = map[string]any(raw.Config)
+	return nil
 }
 
 func (c *Client) CreateAgent(ctx context.Context, input AgentInput) (AgentDefinition, error) {

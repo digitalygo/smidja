@@ -9,6 +9,8 @@ import (
 
 	"github.com/digitalygo/smidja/internal/envai"
 	"github.com/digitalygo/smidja/internal/machinetools"
+	"github.com/digitalygo/smidja/internal/planinference"
+	"github.com/digitalygo/smidja/internal/privateconfig"
 )
 
 type BootstrapRemote interface {
@@ -24,6 +26,102 @@ type BootstrapResult struct {
 	TeamID       string                 `json:"team_id,omitempty"`
 	ToolIDs      map[string]string      `json:"tool_ids"`
 	ToolBindings map[string]ToolBinding `json:"tool_bindings"`
+}
+
+type SimulationRemote interface {
+	BootstrapRemote
+	Capabilities(context.Context) (envai.Capabilities, error)
+	ListModels(context.Context) ([]envai.ChatModel, error)
+}
+
+type BootstrapSimulationResult struct {
+	BootstrapResult
+	SimulationTeamID   string            `json:"simulation_team_id,omitempty"`
+	SimulationAgentIDs map[string]string `json:"simulation_agent_ids,omitempty"`
+	SimulationDigest   string            `json:"simulation_digest,omitempty"`
+}
+
+const SimulationTeamRevision = "simulation-v1"
+
+func validateSimulationTeam(team privateconfig.Team) error {
+	if strings.TrimSpace(team.Name) == "" || len(team.Agents) != 3 {
+		return errors.New("simulation Lid requires a name and exactly three agents (smidr, coder, reviewer)")
+	}
+	root, coder, reviewer := team.Agents[0], team.Agents[1], team.Agents[2]
+	if root.Name != "smidr" || coder.Name != "coder" || reviewer.Name != "reviewer" {
+		return errors.New("simulation Lid agents must be exactly smidr, coder, reviewer in that order")
+	}
+	if root.Model != planinference.SimulatorSmidrModel || root.ModelSource != planSourceChatGPTPlan {
+		return errors.New("simulation Lid root must use model simulated-smidr with model_source chatgpt_plan")
+	}
+	if coder.Model != planinference.SimulatorCoderModel || coder.ModelSource != planSourceChatGPTPlan {
+		return errors.New("simulation Lid coder must use model simulated-coder with model_source chatgpt_plan")
+	}
+	if reviewer.ModelSource != planSourceProject || reviewer.Model == "" || reviewer.Model == planinference.SimulatorSmidrModel || reviewer.Model == planinference.SimulatorCoderModel {
+		return errors.New("simulation Lid reviewer must use an explicit provider model with model_source project")
+	}
+	if err := envai.ValidateTurnModel(reviewer.Model); err != nil {
+		return errors.New("simulation Lid reviewer model must be an exact provider model ID")
+	}
+	for _, agent := range team.Agents {
+		if strings.TrimSpace(agent.Instructions) == "" || len(agent.Tools) != 0 {
+			return errors.New("simulation Lid agents require instructions and must not enable client-side tools")
+		}
+	}
+	if len(root.NativeTools) != 0 || len(reviewer.NativeTools) != 0 {
+		return errors.New("simulation Lid root and reviewer must not enable native tools")
+	}
+	if len(coder.NativeTools) != 1 || coder.NativeTools[0] != planinference.SimulatorCalculatorTool {
+		return errors.New("simulation Lid coder must enable exactly the native calculator tool")
+	}
+	return nil
+}
+
+func BootstrapSimulation(ctx context.Context, remote SimulationRemote, namespace, model string, lid privateconfig.Team, revision string) (BootstrapSimulationResult, error) {
+	var result BootstrapSimulationResult
+	if err := validateSimulationTeam(lid); err != nil {
+		return result, err
+	}
+	if remote == nil {
+		return result, errors.New("simulation bootstrap requires a remote")
+	}
+	if revision == "" {
+		revision = SimulationTeamRevision
+	}
+	capabilities, err := remote.Capabilities(ctx)
+	if err != nil {
+		return result, fmt.Errorf("simulation capability check: %w", err)
+	}
+	if !capabilities.Has(clientInferenceSimulationFeature) {
+		return result, fmt.Errorf("simulation capability %s unavailable", clientInferenceSimulationFeature)
+	}
+	models, err := remote.ListModels(ctx)
+	if err != nil {
+		return result, fmt.Errorf("simulation reviewer model catalog: %w", err)
+	}
+	reviewerModel := lid.Agents[2].Model
+	found := false
+	for _, entry := range models {
+		if entry.ID == reviewerModel {
+			found = true
+		}
+	}
+	if !found {
+		return result, errors.New("simulation reviewer model is not in the server model catalog")
+	}
+	bootstrap, err := Bootstrap(ctx, remote, namespace, model)
+	result.BootstrapResult = bootstrap
+	if err != nil {
+		return result, err
+	}
+	materialized, err := materializeTeam(ctx, remote, namespace, revision, lid, map[string]string{}, materializationPolicy{calculatorPermissionAgents: map[string]bool{"smidr": true, "coder": true}})
+	if err != nil {
+		return result, fmt.Errorf("simulation Lid: %w", err)
+	}
+	result.SimulationTeamID = materialized.TeamID
+	result.SimulationAgentIDs = materialized.AgentIDs
+	result.SimulationDigest = materialized.Digest
+	return result, nil
 }
 
 var bootstrapNamespace = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)

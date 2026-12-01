@@ -131,6 +131,9 @@ type SessionTurn struct {
 	TurnID         string `json:"turn_id,omitempty"`
 	Status         string `json:"status"`
 	Reason         string `json:"reason,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Source         string `json:"source,omitempty"`
+	Relay          bool   `json:"relay,omitempty"`
 	LastSequence   uint64 `json:"last_sequence"`
 }
 
@@ -180,5 +183,7 @@ type event struct {
 	Text           string         `json:"text,omitempty"`
 	Decision       Decision       `json:"decision,omitempty"`
 	Model          string         `json:"model,omitempty"`
+	Source         string         `json:"source,omitempty"`
+	Relay          bool           `json:"relay,omitempty"`
 	Message        *Message       `json:"message,omitempty"`
 }

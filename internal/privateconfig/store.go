@@ -31,8 +31,18 @@ type Agent struct {
 	Name         string   `json:"name"`
 	Instructions string   `json:"instructions"`
 	Model        string   `json:"model,omitempty"`
+	ModelSource  string   `json:"model_source,omitempty"`
 	Tools        []string `json:"tools,omitempty"`
+	NativeTools  []string `json:"native_tools,omitempty"`
 }
+
+func (a Agent) EffectiveModelSource() string {
+	if a.ModelSource == "" {
+		return "project"
+	}
+	return a.ModelSource
+}
+
 type Team struct {
 	Name        string  `json:"name"`
 	Description string  `json:"description,omitempty"`
@@ -263,6 +273,11 @@ func validatePayload(kind string, payload json.RawMessage) error {
 				return errors.New("agent names must be present and unique")
 			}
 			seen[agent.Name] = true
+			switch agent.ModelSource {
+			case "", "project", "chatgpt_plan":
+			default:
+				return errors.New("agent model_source must be project or chatgpt_plan")
+			}
 		}
 	case "workflow":
 		var workflow managerstate.Workflow

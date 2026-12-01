@@ -38,6 +38,8 @@ Package installation/updates, private approval-gated configuration, executable e
 
 `smidja manager-setup --config setup.json` explicitly registers installation-namespaced client tools, creates the Smidr agent with the requested model, and creates its Lid. It prints IDs and tool bindings to copy into `manager.json`. This mutates the configured Envai workspace/account; merely building or starting this branch does not run setup. Partial failures print the already-created identities and stop; inspect them before retrying to avoid duplicate resources. Setup does not execute inference and cannot verify provider availability. A saved requested model is not proof of the effective model used by an upstream resolver.
 
+For a staging simulation fixture, `manager-setup` accepts an optional exact `simulation_lid`. It creates a real CEO team with root `simulated-smidr`, coder `simulated-coder`, and a reviewer using a provider model from the server catalog, after capability and catalog checks that run before any remote mutation. See [Simulated CEO Lid setup](simulation.md) and the `setup-simulation.example.json` example.
+
 ### Model identity
 
 The manager defaults are exactly `openai/gpt-6.1-terra` for `ceo_model` and `openai/gpt-6-luna-decisions` for the displayed `classifier_model` preference. `manager-setup` requires an explicit `model`; the setup example uses `openai/gpt-6.1-terra`. Package/private Lid agents carry their own explicit model IDs rather than inheriting an implicit package-wide model.

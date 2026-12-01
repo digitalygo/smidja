@@ -42,9 +42,18 @@ func (s *Server) observeSession(id string) bool {
 					return
 				}
 				if current.Turn != nil && (current.Turn.Status == managerstate.Running || current.Turn.Status == "submitting") {
-					_, _ = s.cfg.Store.PauseSessionTurn(id, current.Turn.RequestID, "Chat stream stopped: "+err.Error())
+					reason := "Chat stream stopped: " + err.Error()
+					if current.Turn.Model != "" || isPlanOrRelayTurn(current.Turn) {
+						reason = "Chat stream stopped: " + explicitObserverErrorDetail(err)
+					}
+					_, _ = s.cfg.Store.PauseSessionTurn(id, current.Turn.RequestID, reason)
+					s.cancelPlanTurn(id, current.Turn.RequestID)
 				}
-				_, _ = s.cfg.Store.AppendMessage(id, managerstate.Message{ID: fmt.Sprintf("stream-error:%s:%d", current.ChatID, current.LastSequence), Role: "system", Content: "Chat stream stopped; explicit recovery required: " + err.Error(), ChatID: current.ChatID})
+				content := "Chat stream stopped; explicit recovery required: " + err.Error()
+				if current.Turn != nil && (current.Turn.Model != "" || isPlanOrRelayTurn(current.Turn)) {
+					content = "Chat stream stopped; explicit recovery required: " + explicitObserverErrorDetail(err)
+				}
+				_, _ = s.cfg.Store.AppendMessage(id, managerstate.Message{ID: fmt.Sprintf("stream-error:%s:%d", current.ChatID, current.LastSequence), Role: "system", Content: content, ChatID: current.ChatID})
 				return
 			}
 			latest, _ := s.cfg.Store.GetSession(id)
@@ -139,24 +148,34 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 			if !session.Turn.OutputRecorded {
 				return errors.New("native turn completed without durable root output")
 			}
-			_, err = s.cfg.Store.CompleteSessionTurn(id, session.Turn.RequestID, session.Turn.Output)
+			requestID := session.Turn.RequestID
+			_, err = s.cfg.Store.CompleteSessionTurn(id, requestID, session.Turn.Output)
 			if err != nil {
 				return err
 			}
+			s.cancelPlanTurn(id, requestID)
 		}
 	case "turn.cancelled":
 		if active {
-			_, err = s.cfg.Store.CancelSessionTurn(id, session.Turn.RequestID)
+			requestID := session.Turn.RequestID
+			_, err = s.cfg.Store.CancelSessionTurn(id, requestID)
 			if err != nil {
 				return err
 			}
+			s.cancelPlanTurn(id, requestID)
 		}
 	case "turn.failed":
 		if active {
-			_, err = s.cfg.Store.PauseSessionTurn(id, session.Turn.RequestID, "Native turn failed: "+string(event.Data))
+			reason := "Native turn failed: " + string(event.Data)
+			if session.Turn.Model != "" || isPlanOrRelayTurn(session.Turn) {
+				reason = "Native turn failed: " + explicitTurnFailedDetail(event.Data)
+			}
+			requestID := session.Turn.RequestID
+			_, err = s.cfg.Store.PauseSessionTurn(id, requestID, reason)
 			if err != nil {
 				return err
 			}
+			s.cancelPlanTurn(id, requestID)
 		}
 	}
 	_, err = s.cfg.Store.RecordChatSequence(id, uint64(event.Sequence))

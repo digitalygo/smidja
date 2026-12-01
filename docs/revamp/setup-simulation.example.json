@@ -1,0 +1,31 @@
+{
+  "envai_url": "https://your-envai-instance.example",
+  "envai_key_env": "ENVAI_API_KEY",
+  "namespace": "my_manager",
+  "model": "openai/gpt-6.1-terra",
+  "simulation_lid": {
+    "name": "Simulated CEO",
+    "description": "Simulated CEO Lid for staging simulation testing",
+    "agents": [
+      {
+        "name": "smidr",
+        "instructions": "Coordinate simulated work and delegate to the coder and reviewer.",
+        "model": "simulated-smidr",
+        "model_source": "chatgpt_plan"
+      },
+      {
+        "name": "coder",
+        "instructions": "Write the benign simulated example.",
+        "model": "simulated-coder",
+        "model_source": "chatgpt_plan",
+        "native_tools": ["calculator"]
+      },
+      {
+        "name": "reviewer",
+        "instructions": "Review the benign simulated example.",
+        "model": "openai/gpt-6.1-terra",
+        "model_source": "project"
+      }
+    ]
+  }
+}

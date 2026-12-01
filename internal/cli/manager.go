@@ -31,19 +31,23 @@ import (
 )
 
 type managerFileConfig struct {
-	PRReview        *prreview.Config               `json:"pr_review,omitempty"`
-	Listen          string                         `json:"listen"`
-	StateDir        string                         `json:"state_dir"`
-	TokenEnv        string                         `json:"token_env"`
-	BehindTLSProxy  bool                           `json:"behind_tls_proxy"`
-	EnvaiURL        string                         `json:"envai_url"`
-	EnvaiKeyEnv     string                         `json:"envai_key_env"`
-	WorkspaceID     string                         `json:"workspace_id"`
-	CEOTeamID       string                         `json:"ceo_team_id"`
-	CEOModel        string                         `json:"ceo_model"`
-	ClassifierModel string                         `json:"classifier_model"`
-	ToolBindings    map[string]manager.ToolBinding `json:"tool_bindings"`
-	Clients         []clientIdentity               `json:"clients"`
+	PRReview                *prreview.Config               `json:"pr_review,omitempty"`
+	Listen                  string                         `json:"listen"`
+	StateDir                string                         `json:"state_dir"`
+	TokenEnv                string                         `json:"token_env"`
+	BehindTLSProxy          bool                           `json:"behind_tls_proxy"`
+	EnvaiURL                string                         `json:"envai_url"`
+	EnvaiKeyEnv             string                         `json:"envai_key_env"`
+	WorkspaceID             string                         `json:"workspace_id"`
+	CEOTeamID               string                         `json:"ceo_team_id"`
+	CEOModel                string                         `json:"ceo_model"`
+	CEOPlanModel            string                         `json:"ceo_plan_model"`
+	ClassifierModel         string                         `json:"classifier_model"`
+	ChatGPTPlanSimulation   bool                           `json:"chatgpt_plan_simulation"`
+	SimulatorDeviceTokenEnv string                         `json:"simulator_device_token_env,omitempty"`
+	ManagedTeams            map[string]privateconfig.Team  `json:"managed_teams"`
+	ToolBindings            map[string]manager.ToolBinding `json:"tool_bindings"`
+	Clients                 []clientIdentity               `json:"clients"`
 }
 
 type clientIdentity struct {
@@ -119,7 +123,14 @@ func validateManagerListen(cfg *managerFileConfig) error {
 		return fmt.Errorf("invalid manager listen address: %w", err)
 	}
 	ip := net.ParseIP(host)
-	if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) && !cfg.BehindTLSProxy {
+	if cfg.ChatGPTPlanSimulation {
+		if cfg.BehindTLSProxy {
+			return errors.New("chatgpt_plan_simulation requires loopback listen without behind_tls_proxy")
+		}
+		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return errors.New("chatgpt_plan_simulation requires loopback listen")
+		}
+	} else if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) && !cfg.BehindTLSProxy {
 		return errors.New("non-loopback bind requires behind_tls_proxy and a configured HTTPS reverse proxy")
 	}
 	if cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir) {
@@ -143,7 +154,26 @@ func buildManager(cfg managerFileConfig, d *Deps) (*manager.Server, *managerstat
 	if cfg.WorkspaceID == "" || cfg.CEOTeamID == "" {
 		return nil, nil, errors.New("workspace_id and ceo_team_id are required")
 	}
-	remote, err := envai.New(envai.Config{BaseURL: cfg.EnvaiURL, APIKey: key, HTTPClient: d.HTTPClient})
+	simulatorDeviceToken := ""
+	if cfg.ChatGPTPlanSimulation {
+		raw, err := referencedSecret(d, cfg.SimulatorDeviceTokenEnv, "simulator device token", 1)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := envai.ValidateSimulatorDeviceToken(raw); err != nil {
+			return nil, nil, err
+		}
+		if raw == key {
+			return nil, nil, errors.New("simulator device token must differ from Envai API key")
+		}
+		if raw == token {
+			return nil, nil, errors.New("simulator device token must differ from manager token")
+		}
+		simulatorDeviceToken = raw
+	} else if cfg.SimulatorDeviceTokenEnv != "" {
+		return nil, nil, errors.New("simulator_device_token_env requires chatgpt_plan_simulation")
+	}
+	remote, err := envai.New(envai.Config{BaseURL: cfg.EnvaiURL, APIKey: key, SimulatorDeviceToken: simulatorDeviceToken, HTTPClient: d.HTTPClient})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -171,6 +201,9 @@ func buildManager(cfg managerFileConfig, d *Deps) (*manager.Server, *managerstat
 		}
 		if secret == token {
 			return nil, nil, errors.New("client token must differ from manager token")
+		}
+		if simulatorDeviceToken != "" && secret == simulatorDeviceToken {
+			return nil, nil, errors.New("simulator device token must differ from client token")
 		}
 		if err = broker.AddClient(client.ID, client.Name, secret); err != nil {
 			return nil, nil, err
@@ -203,6 +236,9 @@ func buildManager(cfg managerFileConfig, d *Deps) (*manager.Server, *managerstat
 		return nil, nil, err
 	}
 	protectedEnvironment := []string{cfg.TokenEnv, cfg.EnvaiKeyEnv, "SMIDJA_WEBHOOK_SECRET"}
+	if cfg.SimulatorDeviceTokenEnv != "" {
+		protectedEnvironment = append(protectedEnvironment, cfg.SimulatorDeviceTokenEnv)
+	}
 	if cfg.PRReview != nil && cfg.PRReview.TokenEnv != "" {
 		protectedEnvironment = append(protectedEnvironment, cfg.PRReview.TokenEnv)
 	}
@@ -216,7 +252,7 @@ func buildManager(cfg managerFileConfig, d *Deps) (*manager.Server, *managerstat
 		store.Close()
 		return nil, nil, err
 	}
-	server, err := manager.New(manager.Config{PRReview: review, PackageRuntime: packageRuntime, LookupEnv: d.Env, ProtectedEnvironment: protectedEnvironment, Extensions: extensiontools.New(nil, serviceEnvironment(d)), Private: privateStore, Packages: packageStore, Token: token, WorkspaceID: cfg.WorkspaceID, CEOTeamID: cfg.CEOTeamID, CEOModel: cfg.CEOModel, ClassifierModel: cfg.ClassifierModel, SecureCookies: cfg.BehindTLSProxy, Remote: remote, Store: store, Tools: machinetools.New(machinetools.Config{Environment: serviceEnvironment(d)}), Clients: broker, ToolBindings: cfg.ToolBindings})
+	server, err := manager.New(manager.Config{PRReview: review, PackageRuntime: packageRuntime, LookupEnv: d.Env, ProtectedEnvironment: protectedEnvironment, Extensions: extensiontools.New(nil, serviceEnvironment(d)), Private: privateStore, Packages: packageStore, Token: token, WorkspaceID: cfg.WorkspaceID, CEOTeamID: cfg.CEOTeamID, CEOModel: cfg.CEOModel, CEOPlanModel: cfg.CEOPlanModel, ClassifierModel: cfg.ClassifierModel, ChatGPTPlanSimulation: cfg.ChatGPTPlanSimulation, ManagedTeams: cfg.ManagedTeams, SecureCookies: cfg.BehindTLSProxy, Remote: remote, Store: store, Tools: machinetools.New(machinetools.Config{Environment: serviceEnvironment(d)}), Clients: broker, ToolBindings: cfg.ToolBindings})
 	if err != nil {
 		privateStore.Close()
 		packageStore.Close()
