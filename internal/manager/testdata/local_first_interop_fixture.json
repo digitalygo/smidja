@@ -1,0 +1,138 @@
+{
+  "team_id": "team_01ARZ3NDEKTSV4RRFFQ69G5FB1",
+  "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "workspace_id": "wsp_01ARZ3NDEKTSV4RRFFQ69G5FB0",
+  "creator_id": "usr_01ARZ3NDEKTSV4RRFFQ69G5FB5",
+  "root": {
+    "logical_name": "smidr",
+    "wire_name": "wrapped-root",
+    "agent_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB2",
+    "source": "chatgpt_plan",
+    "plan_model": "gpt-5.5"
+  },
+  "coder": {
+    "logical_name": "coder",
+    "wire_name": "wrapped-coder",
+    "agent_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB3",
+    "source": "chatgpt_plan",
+    "plan_model": "gpt-5.5-coder"
+  },
+  "reviewer": {
+    "logical_name": "reviewer",
+    "wire_name": "wrapped-reviewer",
+    "agent_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB4",
+    "source": "project",
+    "project_model": "openai/gpt-6.1-terra"
+  },
+  "project_root_model": "project/root-model",
+  "noncatalog_model": "noncatalog/model",
+  "read_tool": "interop_read",
+  "diff_tool": "interop_git_diff",
+  "laravel_team": {
+    "id": "team_01ARZ3NDEKTSV4RRFFQ69G5FB1",
+    "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "created_by_user_id": "usr_01ARZ3NDEKTSV4RRFFQ69G5FB5",
+    "name": "Local-first interop team",
+    "description": "Hermetic local-first interoperability fixture team",
+    "orchestrator_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB2",
+    "members": [
+      {
+        "agent_definition_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB3",
+        "name": "wrapped-coder",
+        "position": 1,
+        "role": "coder"
+      },
+      {
+        "agent_definition_id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB4",
+        "name": "wrapped-reviewer",
+        "position": 2,
+        "role": "reviewer"
+      }
+    ],
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  },
+  "laravel_agents": [
+    {
+      "id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB2",
+      "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "created_by_user_id": "usr_01ARZ3NDEKTSV4RRFFQ69G5FB5",
+      "name": "wrapped-root",
+      "description": "",
+      "system_prompt": "Coordinate local-first work.",
+      "model": null,
+      "mode": "primary",
+      "tools_enabled": [],
+      "external_tools_enabled": [],
+      "permissions": {},
+      "can_write_knowledge": false,
+      "can_write_skills": false,
+      "config": {
+        "smidja_plan_model": "gpt-5.5"
+      },
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB3",
+      "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "created_by_user_id": "usr_01ARZ3NDEKTSV4RRFFQ69G5FB5",
+      "name": "wrapped-coder",
+      "description": "",
+      "system_prompt": "Code carefully in the workspace.",
+      "model": null,
+      "mode": "subagent",
+      "tools_enabled": [],
+      "external_tools_enabled": [],
+      "permissions": {},
+      "can_write_knowledge": false,
+      "can_write_skills": false,
+      "config": {
+        "smidja_plan_model": "gpt-5.5-coder"
+      },
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "agt_01ARZ3NDEKTSV4RRFFQ69G5FB4",
+      "project_id": "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "created_by_user_id": "usr_01ARZ3NDEKTSV4RRFFQ69G5FB5",
+      "name": "wrapped-reviewer",
+      "description": "",
+      "system_prompt": "Review the workspace diff and report findings.",
+      "model": "openai/gpt-6.1-terra",
+      "mode": "subagent",
+      "tools_enabled": [],
+      "external_tools_enabled": [
+        {
+          "name": "interop_read"
+        },
+        {
+          "name": "interop_git_diff"
+        }
+      ],
+      "permissions": {},
+      "can_write_knowledge": false,
+      "can_write_skills": false,
+      "config": {},
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "laravel_models": {
+    "data": [
+      {
+        "id": "openai/gpt-6.1-terra",
+        "display_name": "openai/gpt-6.1-terra",
+        "type": "llm",
+        "selectable": true
+      },
+      {
+        "id": "project/root-model",
+        "display_name": "project/root-model",
+        "type": "llm",
+        "selectable": true
+      }
+    ]
+  }
+}

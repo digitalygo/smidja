@@ -34,3 +34,9 @@ A full legacy `go test ./...` was attempted after replacing unmocked public cata
 The Node mocked-DOM UI suite passes locally. Sandboxed Chromium rendered interactions passed in macOS CI at e2ff613b, as did native Linux/macOS test jobs and four platform cross-builds. Those historical runs do not validate newer revisions; current screenshot inspection belongs to the exact-head PR evidence. Exact commits, workflow links and the real cross-repository offline smoke scope are recorded in verification.md.
 
 No live model inference, credentials provisioning, deploy, merge or repository archival occurred while producing this draft.
+
+For the local-first ChatGPT plan additions (`internal/planaccount`, `internal/planinference`, `internal/localworkspace`, `internal/localtask`, and `internal/manager` local-first/live tests):
+
+- Offline unit, state-machine conformance (`internal/planaccount/model_test.go`), privacy/proof ledger isolation, and roster/delegation tests pass.
+- Safe pinned workspace writes and git snapshots (`internal/localworkspace`) are verified on Linux; non-Linux platforms return an unsupported platform error for writes and git operations, and no macOS tests have been run for `internal/localworkspace`.
+- `TestPodmanRunnerRealImage` (`internal/localtask/podman_integration_test.go`) skips unless `SMIDJA_LOCALTASK_TEST_IMAGE` is set, and `TestLocalFirstInteropHarness` (`internal/manager/local_first_interop_test.go`) skips unless `SMIDJA_INTEROP_DIR` is set. Live `chatgpt-plan` OAuth sign-in and live OpenAI/Envai Teams round-trips remain pending operator execution.

@@ -56,7 +56,7 @@ func (s *Store) AppendMessage(id string, message Message) (Session, error) {
 	if message.ID != "" {
 		for _, existing := range session.Messages {
 			if existing.ID == message.ID {
-				if existing.Role != message.Role || existing.Content != message.Content || existing.ChatID != message.ChatID || existing.TurnID != message.TurnID {
+				if existing.Role != message.Role || existing.Content != message.Content || existing.ChatID != message.ChatID || existing.TurnID != message.TurnID || existing.LocalInitiated != message.LocalInitiated {
 					return Session{}, ErrConflict
 				}
 				return clone(session), nil
@@ -125,8 +125,12 @@ func (s *Store) reduceSession(e event) (func(), error) {
 			return nil, ErrConflict
 		}
 		session.ChatID = e.ChatID
-	case "session.turn_output", "session.turn_started", "session.turn_attached", "session.turn_completed", "session.turn_paused", "session.turn_followed", "session.turn_sequence", "session.turn_cancelled":
+	case "session.turn_output", "session.turn_started", "session.turn_attached", "session.turn_completed", "session.local_turn_completed", "session.turn_paused", "session.turn_followed", "session.turn_sequence", "session.turn_cancelled":
 		if err := reduceSessionTurn(&session, e); err != nil {
+			return nil, err
+		}
+	case "session.local_child_result":
+		if err := reduceLocalChildResult(&session, e); err != nil {
 			return nil, err
 		}
 	case "session.message_appended":

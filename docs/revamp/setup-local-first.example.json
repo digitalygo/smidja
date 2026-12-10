@@ -1,0 +1,63 @@
+{
+  "envai_url": "https://your-envai-instance.example",
+  "envai_key_env": "ENVAI_API_KEY",
+  "namespace": "my_manager",
+  "local_first_lid": {
+    "name": "Local-first CEO",
+    "description": "Local-first Lid with plan root and coder and a paid reviewer",
+    "agents": [
+      {
+        "name": "smidr",
+        "instructions": "Coordinate local-first work, delegate coding to coder and review to reviewer, and use the supplied tools only when selected. You may write and edit files in the local workspace with the confined local tools.",
+        "model": "gpt-5.5",
+        "model_source": "chatgpt_plan",
+        "native_tools": [
+          "wiki_read",
+          "wiki_ls",
+          "exa_search",
+          "calculator"
+        ],
+        "tools": [
+          "read",
+          "git_status",
+          "write",
+          "edit"
+        ]
+      },
+      {
+        "name": "coder",
+        "instructions": "Work in the local workspace with the supplied confined tools, including write and edit, and report the change you made.",
+        "model": "gpt-5.5",
+        "model_source": "chatgpt_plan",
+        "native_tools": [
+          "calculator"
+        ],
+        "tools": [
+          "read",
+          "list",
+          "grep",
+          "git_status",
+          "git_diff",
+          "write",
+          "edit"
+        ]
+      },
+      {
+        "name": "reviewer",
+        "instructions": "Review the local change using only the supplied read and diff tools. You are read-only.",
+        "model": "openai/gpt-6.1-terra",
+        "model_source": "project",
+        "native_tools": [
+          "wiki_read",
+          "wiki_ls",
+          "exa_search",
+          "calculator"
+        ],
+        "tools": [
+          "read",
+          "git_diff"
+        ]
+      }
+    ]
+  }
+}

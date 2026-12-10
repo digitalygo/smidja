@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-01
-updated_at: 2026-12-01
+updated_at: 2026-12-10
 files_edited: [internal/planinference/adapter.go, internal/planinference/errors.go, internal/planinference/planinference_test.go]
 rationale: [Verify one device inference call without adding a separate orchestration loop or relying on private OpenAI endpoints]
 supporting_docs: [../../../docs/revamp/README.md, https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference]
@@ -32,3 +32,9 @@ The package is not wired into the manager, device transport, or Envai Teams. It 
 Smidja now opens a turn-bound simulation connection from its local manager using a separate simulator device credential and the project key. The source and model selectors affect only the next Smidr turn. A disposable mixed Lid can use synthetic responses for Smidr and coder and the configured project provider for reviewer. Teams authorizes and executes tools; Smidja returns tool calls and simulation usage without executing them. Ordinary project turns still work, and an unavailable explicit model or plan never falls back to a billable default.
 
 Pinned Go package tests, targeted race tests, vet, and a binary build passed. Node checks and sandboxed Chromium keyboard tests passed with local fixtures; a real screen reader was not tested. Independent quality and security reviews passed on the completed simulator change. The user will run the combined staging test after the companion Teams PR is approved. No OpenAI account or deployment was used. The authorized publication for this repository is a direct fast-forward push to `alpha`, with no tag or stable release.
+
+## Follow-up on 2026-12-10: local-first account and mixed turns
+
+The live manager uses a dedicated local Sign in with ChatGPT account, the account model catalog and the public Responses API. Plan agents keep their conversation and generated output on the device. Only explicit server-tool arguments, an authorized reply from a local tool needed by a project model, or a status receipt for a server-initiated assignment cross the Teams boundary. These paths do not use the historical simulation relay. The [operator guide](../../../docs/revamp/local-first.md) covers setup, source and model selection, recovery and platform limits.
+
+Verified a full Linux build, delta tests, bounded account and turn lifecycle tests, focused races, sandboxed Chromium keyboard flow, a real rootless Podman named command and a two-process manager/gateway test using fixture providers. Changed-block coverage was at least 82% in each affected Go package. No real subscription, remote inference, staging deployment or live billing was used in verification. A real screen reader was unavailable. The account owner must verify the live model grant on their own device.

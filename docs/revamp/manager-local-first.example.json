@@ -1,0 +1,104 @@
+{
+  "listen": "127.0.0.1:8787",
+  "state_dir": "/home/your-user/.smidja-manager",
+  "token_env": "SMIDJA_MANAGER_TOKEN",
+  "envai_url": "https://your-envai-instance.example",
+  "envai_key_env": "ENVAI_API_KEY",
+  "workspace_id": "your-workspace-id",
+  "ceo_team_id": "local_first_team_id_from_manager_setup",
+  "ceo_model": "openai/gpt-6.1-terra",
+  "classifier_model": "openai/gpt-6-luna-decisions",
+  "chatgpt_plan_enabled": true,
+  "ceo_plan_model": "gpt-5.5",
+  "local_workspace": "/home/your-user/work/local-first-project",
+  "local_first_team": "my_manager_local_first",
+  "managed_teams": {
+    "my_manager_local_first": {
+      "name": "Local-first CEO",
+      "description": "Local-first Lid with plan root and coder and a paid reviewer",
+      "agents": [
+        {
+          "name": "smidr",
+          "instructions": "Coordinate local-first work, delegate coding to coder and review to reviewer, and use the supplied tools only when selected. You may write and edit files in the local workspace with the confined local tools.",
+          "model": "gpt-5.5",
+          "model_source": "chatgpt_plan",
+          "native_tools": [
+            "wiki_read",
+            "wiki_ls",
+            "exa_search",
+            "calculator"
+          ],
+          "tools": [
+            "read",
+            "git_status",
+            "write",
+            "edit"
+          ]
+        },
+        {
+          "name": "coder",
+          "instructions": "Work in the local workspace with the supplied confined tools, including write and edit, and report the change you made.",
+          "model": "gpt-5.5",
+          "model_source": "chatgpt_plan",
+          "native_tools": [
+            "calculator"
+          ],
+          "tools": [
+            "read",
+            "list",
+            "grep",
+            "git_status",
+            "git_diff",
+            "write",
+            "edit"
+          ]
+        },
+        {
+          "name": "reviewer",
+          "instructions": "Review the local change using only the supplied read and diff tools. You are read-only.",
+          "model": "openai/gpt-6.1-terra",
+          "model_source": "project",
+          "native_tools": [
+            "wiki_read",
+            "wiki_ls",
+            "exa_search",
+            "calculator"
+          ],
+          "tools": [
+            "read",
+            "git_diff"
+          ]
+        }
+      ]
+    }
+  },
+  "tool_bindings": {
+    "my_manager_read": {
+      "name": "read",
+      "client_id": "manager"
+    },
+    "my_manager_list": {
+      "name": "list",
+      "client_id": "manager"
+    },
+    "my_manager_grep": {
+      "name": "grep",
+      "client_id": "manager"
+    },
+    "my_manager_git_status": {
+      "name": "git_status",
+      "client_id": "manager"
+    },
+    "my_manager_git_diff": {
+      "name": "git_diff",
+      "client_id": "manager"
+    }
+  },
+  "clients": [
+    {
+      "id": "laptop",
+      "name": "My laptop",
+      "token_env": "SMIDJA_LAPTOP_TOKEN"
+    }
+  ]
+}

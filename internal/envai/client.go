@@ -134,6 +134,11 @@ func (c *Client) request(ctx context.Context, method, path string, input any, at
 		req.Header.Set("X-Envai-Contract-Version", ContractVersion)
 		req.Header.Set("X-Envai-Extensions", "native-tasks-v1")
 	}
+	if strings.HasSuffix(path, "/tool-output") || strings.HasSuffix(path, "/local-operations") {
+		if proof := TurnProofFromContext(ctx); proof != "" {
+			req.Header.Set(TurnProofHeader, proof)
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("envai request outcome may be unknown: %w", err)

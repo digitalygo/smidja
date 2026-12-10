@@ -22,6 +22,22 @@ type turnModelRemote interface {
 
 func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{"models": []envai.ChatModel{}}
+	live := s.cfg.LivePlan != nil
+	if live {
+		response["plan_mode"] = planModeLive
+		response["default_source"] = planSourceProject
+		entries, catalogErr := s.cfg.LivePlan.Catalog(r.Context())
+		if catalogErr == nil {
+			cleaned := cleanLiveCatalog(entries)
+			response["plan_models"] = s.livePlanModelsList(cleaned)
+			if s.ceoPlanModelExplicit && s.cfg.CEOPlanModel != "" && liveCatalogContains(cleaned, s.cfg.CEOPlanModel) {
+				response["default_source"] = planSourceChatGPTPlan
+				response["default_plan_model"] = s.cfg.CEOPlanModel
+			}
+		} else {
+			response["plan_models"] = []envai.ChatModel{}
+		}
+	}
 	if s.cfg.Remote == nil {
 		writeJSON(w, 200, response)
 		return
@@ -34,6 +50,10 @@ func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 	if needCapabilities {
 		fetched, err := s.cfg.Remote.Capabilities(r.Context())
 		if err != nil {
+			if live {
+				writeJSON(w, 200, response)
+				return
+			}
 			if ordinaryEligible || s.cfg.ChatGPTPlanSimulation {
 				writeJSON(w, 502, map[string]any{"error": "chat model catalog unavailable", "code": "chat_models_unavailable"})
 				return
@@ -41,6 +61,7 @@ func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 		} else {
 			capabilities = fetched
 			if s.simulationEligible(capabilities) {
+				response["plan_mode"] = planModeSimulation
 				response["plan_models"] = s.planModelsList()
 				if s.ceoPlanModelExplicit && s.cfg.CEOPlanModel != "" {
 					response["default_source"] = "chatgpt_plan"
@@ -61,6 +82,10 @@ func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	models, err := catalog.ListModels(r.Context())
 	if err != nil {
+		if live {
+			writeJSON(w, 200, response)
+			return
+		}
 		writeJSON(w, 502, map[string]any{"error": "chat model catalog unavailable", "code": "chat_models_unavailable"})
 		return
 	}

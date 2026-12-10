@@ -51,6 +51,7 @@ Final gate details and the phase-by-phase execution ledger live in the plan unde
 - [Providers manifest](docs/providers-manifest.md): the frozen API-key provider catalogue
 - [Creating compiled bundles](docs/creating-bundles.md): the bundle template, the `sdk.Bundle` contract, build identity, and release assets
 - [Creating content packages](docs/creating-content-packages.md): the package manifest, validation rules, and the `smidja pkg` lifecycle
+- [Local-first ChatGPT plan guide](docs/revamp/local-first.md): production local-first setup with ChatGPT plan sign-in, manager configuration, and per-agent model routing
 - [Public package catalog](https://github.com/digitalygo/smidja-packages): the publisher-maintained discovery index for content packages; listing is not endorsement and installation never depends on it
 
 ## License

@@ -151,6 +151,8 @@ func runAuth(args []string, d *Deps) error {
 		return runAuthLogout(args[1:], d)
 	case "status":
 		return runAuthStatus(args[1:], d)
+	case "models":
+		return runAuthModels(args[1:], d)
 	case "help", "-h", "-help", "--help":
 		printAuthUsage(d.Stdout)
 		return nil
@@ -184,6 +186,12 @@ func runAuthLogin(args []string, d *Deps) error {
 		return fail(d, errors.New("auth login: exactly one provider argument is required"))
 	}
 	provider := positionals[0]
+	if isPlanProvider(provider) {
+		if apiKeyMode {
+			return fail(d, errors.New("auth login chatgpt-plan: --api-key is not supported; use the system browser sign-in"))
+		}
+		return runAuthLoginChatGPTPlan(d)
+	}
 	if _, ok := infraProviders[provider]; ok {
 		return authLoginInfra(d, provider, apiKeyMode)
 	}
@@ -291,6 +299,9 @@ func runAuthLogout(args []string, d *Deps) error {
 		return fail(d, errors.New("auth logout: exactly one provider argument is required"))
 	}
 	provider := positionals[0]
+	if isPlanProvider(provider) {
+		return runAuthLogoutChatGPTPlan(d)
+	}
 	store, err := loadAuthStore(d)
 	if err != nil {
 		return fail(d, err)
@@ -332,6 +343,9 @@ func runAuthStatus(args []string, d *Deps) error {
 		}
 		return fail(d, err)
 	}
+	if len(positionals) == 1 && isPlanProvider(positionals[0]) {
+		return runAuthStatusChatGPTPlan(d)
+	}
 	if len(positionals) != 0 {
 		return fail(d, fmt.Errorf("auth status: unexpected argument %q", positionals[0]))
 	}
@@ -350,6 +364,7 @@ func runAuthStatus(args []string, d *Deps) error {
 		spec := infraProviders[id]
 		rows = append(rows, statusRow{provider: id, kind: "api_key", status: manifestStatus(manifest.Spec{ID: id, EnvVar: spec.EnvVar}, store, d.Env)})
 	}
+	rows = append(rows, planStatusRow(d))
 	printStatusTable(d.Stdout, rows)
 	return nil
 }
@@ -539,7 +554,7 @@ func providerDefaultModel(provider string) (string, bool) {
 }
 
 func printAuthUsage(w io.Writer) {
-	fmt.Fprintf(w, `usage: smidja auth <login|logout|status> [args]
+	fmt.Fprintf(w, `usage: smidja auth <login|logout|status|models> [args]
 
 Manage provider credentials in ~/.smidja/auth.json. Environment variables
 always win over stored credentials at request time.
@@ -548,10 +563,29 @@ commands:
   login <provider> [--api-key]  run the provider OAuth flow, or store an
                                 API key read from stdin or the provider
                                 environment variable with --api-key
+  login chatgpt-plan            sign in with a ChatGPT plan account in
+                                the system browser (first sign-in asks you
+                                to confirm the account in the terminal);
+                                credentials stay in
+                                ~/.smidja/plan-account and are never
+                                accepted from flags or environment
+                                variables (codex remains a separate
+                                provider: login codex)
   logout <provider>             remove the stored credential
+  logout chatgpt-plan           sign out of the ChatGPT plan account
   status                        show which providers are configured
+  status chatgpt-plan           show only the ChatGPT plan sign-in state
+  models chatgpt-plan           list the model slugs available to the
+                                signed-in ChatGPT plan account, one per
+                                line with the display name when the
+                                catalog provides one; copy the slug into
+                                the model field of a manager-setup
+                                configuration. Read-only: it signs nothing
+                                in or out and runs no inference. Alias:
+                                smidja plan-models
 
 OAuth providers: openrouter, anthropic, codex, xai, kimi
+Plan account: chatgpt-plan (system browser sign-in only)
 API-key providers: any provider of the manifest, for example deepseek or openai
 Infra credentials: telegram (TELEGRAM_BOT_TOKEN), web (SMIDJA_WEB_TOKEN)
 `)

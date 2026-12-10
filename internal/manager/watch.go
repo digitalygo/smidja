@@ -25,6 +25,9 @@ func (s *Server) observeSession(id string) bool {
 	if err != nil || session.ChatID == "" || session.AdmissionRejected || s.workflowToolCancelled(session.ChatID) {
 		return false
 	}
+	if isLivePlanTurn(session.Turn) && (session.Turn.Status == "submitting" || session.Turn.Status == managerstate.Paused) {
+		return false
+	}
 	s.launch("watch:"+id, func(ctx context.Context) {
 		backoff := time.Second
 		for {
@@ -113,6 +116,9 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 	root := event.Agent != nil && event.Agent.Role == "orchestrator" && (event.Agent.ParentID == nil || *event.Agent.ParentID == "")
 	switch event.Type {
 	case "task.event":
+		if s.liveDetachedToolPassive(id, event) {
+			break
+		}
 		if err = s.handleDetachedTool(ctx, event); err != nil {
 			return err
 		}
@@ -122,6 +128,12 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 		}
 		if known && session.Turn.Status == managerstate.Cancelled {
 			break
+		}
+		if s.liveToolPassive(id, event) {
+			break
+		}
+		if s.isLocalDelegationSessionTurn(session) && !active {
+			return errors.New("unsolicited tool request for a local delegation turn")
 		}
 		if err = s.handleTool(ctx, event); err != nil {
 			return err
@@ -180,6 +192,24 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 	}
 	_, err = s.cfg.Store.RecordChatSequence(id, uint64(event.Sequence))
 	return err
+}
+
+func (s *Server) liveToolPassive(sessionID string, event envai.Event) bool {
+	if !s.liveManagerGateActive() {
+		return false
+	}
+	return s.liveBoundGrantForSession(sessionID, event.ChatID, event.TurnID) == nil
+}
+
+func (s *Server) liveDetachedToolPassive(sessionID string, event envai.Event) bool {
+	if !s.liveManagerGateActive() {
+		return false
+	}
+	var wrapped envai.DetachedEvent
+	if err := json.Unmarshal(event.Data, &wrapped); err != nil || wrapped.EventType != "agent.tool.request" {
+		return false
+	}
+	return s.liveBoundGrantForSession(sessionID, event.ChatID, wrapped.OriginTurnID) == nil
 }
 
 func (s *Server) observeAdmission(sessionID string, admissionErr error) (bool, error) {

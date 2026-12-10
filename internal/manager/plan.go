@@ -5,9 +5,21 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/digitalygo/smidja/internal/agent"
 	"github.com/digitalygo/smidja/internal/envai"
+	"github.com/digitalygo/smidja/internal/managerstate"
 	"github.com/digitalygo/smidja/internal/planinference"
 	"github.com/digitalygo/smidja/internal/privateconfig"
+)
+
+type LivePlan interface {
+	agent.Client
+	Catalog(context.Context) ([]planinference.CatalogEntry, error)
+}
+
+const (
+	planModeLive       = managerstate.PlanModeLive
+	planModeSimulation = managerstate.PlanModeSimulation
 )
 
 const clientInferenceSimulationFeature = "smidja_client_inference_simulation"
@@ -37,6 +49,65 @@ func (s *Server) planCatalog() []planinference.CatalogEntry {
 		return nil
 	}
 	return s.planDriver.Catalog()
+}
+
+func cleanLiveCatalog(entries []planinference.CatalogEntry) []planinference.CatalogEntry {
+	cleaned := []planinference.CatalogEntry{}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if envai.ValidateTurnModel(entry.Model) != nil || seen[entry.Model] {
+			continue
+		}
+		seen[entry.Model] = true
+		cleaned = append(cleaned, entry)
+	}
+	return cleaned
+}
+
+func liveCatalogContains(entries []planinference.CatalogEntry, model string) bool {
+	if envai.ValidateTurnModel(model) != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Model == model {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) livePlanModelsList(entries []planinference.CatalogEntry) []envai.ChatModel {
+	models := []envai.ChatModel{}
+	for _, entry := range entries {
+		models = append(models, envai.ChatModel{ID: entry.Model, DisplayName: entry.Model})
+	}
+	return models
+}
+
+func isLivePlanTurn(turn *managerstate.SessionTurn) bool {
+	return turn.IsLivePlan()
+}
+
+func sanitizeLivePlanReason(err error) string {
+	if err == nil {
+		return "local plan turn failed"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return string(planinference.KindCancelled)
+	}
+	var planErr *planinference.Error
+	if errors.As(err, &planErr) {
+		if code, ok := allowlistedPlanCode(string(planErr.Kind())); ok {
+			return code
+		}
+	}
+	var classifier planinference.ErrorClassifier
+	if errors.As(err, &classifier) {
+		if code, ok := allowlistedPlanCode(string(classifier.PlanErrorKind())); ok {
+			return code
+		}
+	}
+	return "local plan turn failed"
 }
 
 func (s *Server) isPlanCatalogModel(model string) bool {
@@ -96,6 +167,7 @@ func (s *Server) cancelPlanTurn(sessionID, requestID string) {
 		delete(s.planTurns, key)
 	}
 	s.mu.Unlock()
+	s.clearLocalDelegationTurn(sessionID, requestID)
 	if ok && cancel != nil {
 		cancel()
 	}
@@ -111,7 +183,13 @@ func (s *Server) cancelPlanTurnForSession(sessionID string) {
 			delete(s.planTurns, key)
 		}
 	}
+	for key := range s.localDelegationTurns {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.localDelegationTurns, key)
+		}
+	}
 	s.mu.Unlock()
+	s.clearLiveBoundAuthoritiesForSession(sessionID)
 	for _, cancel := range cancels {
 		if cancel != nil {
 			cancel()

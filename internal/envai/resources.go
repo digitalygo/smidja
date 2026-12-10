@@ -155,7 +155,29 @@ func (c *Client) CancelTurn(ctx context.Context, chatID string) error {
 	return c.json(ctx, http.MethodPost, "/api/v1/atp/v3/chats/"+chat+"/cancel", struct{}{}, nil, true)
 }
 
+const TurnProofHeader = "X-Envai-Turn-Proof"
+
+type turnProofContextKey struct{}
+
+func WithTurnProof(ctx context.Context, proof string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, turnProofContextKey{}, proof)
+}
+
+func TurnProofFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	proof, _ := ctx.Value(turnProofContextKey{}).(string)
+	return proof
+}
+
 func (c *Client) SubmitToolOutput(ctx context.Context, chatID, callID, output string, isError bool) error {
+	if proof := TurnProofFromContext(ctx); proof != "" && !validTurnProof(proof) {
+		return errors.New("invalid turn proof")
+	}
 	chat, err := identifier(chatID)
 	if err != nil {
 		return err

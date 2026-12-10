@@ -13,7 +13,7 @@ smidja client --config client.json
 
 Secrets are environment references, never literal configuration values. Supply a unique manager token (at least 24 characters), a different token for each client, and the Envai API key in the configured environment variables. Open the manager URL in a browser and sign in with its token. Clients expose tools through authenticated outgoing long-poll requests; they do not open an inbound port.
 
-The manager binds to loopback by default. For remote access, configure an HTTPS reverse proxy and `behind_tls_proxy: true`. Do not expose the plain HTTP listener directly. Linux and macOS, amd64 and arm64 are supported; ARMv7 and Windows are not included.
+The manager binds to loopback by default. For remote access, configure an HTTPS reverse proxy and `behind_tls_proxy: true`. Do not expose the plain HTTP listener directly. Linux and macOS, amd64 and arm64 are supported for the base manager and client; ARMv7 and Windows are not included. For local-first workspace operations (`internal/localworkspace/PLATFORMS.md`), Linux is the supported platform for safe pinned file writes and git operations, while macOS and other non-Linux platforms support confined `read`, `list`, and `grep` only (writes and git status/diff return an unsupported platform error, and macOS tests have not been run for that package). Optional `local_tasks` rootless Podman sandboxing also requires Linux.
 
 The remote Envai origin must provide ATP v3, native deliveries, cross-Lid delegation, detached background, phase classification, delegated job lifecycle, delegation notification control, and strict model admission. Features are checked; missing capabilities cause explicit failures, not a locally simulated background mode. The adapter targets Envai PR #56 at `c907371b252244cf7a2475d6326e90a28da82880`; that draft is not deployed by this change. No real inference or deployment was exercised while building this change.
 
@@ -39,6 +39,8 @@ Package installation/updates, private approval-gated configuration, executable e
 `smidja manager-setup --config setup.json` explicitly registers installation-namespaced client tools, creates the Smidr agent with the requested model, and creates its Lid. It prints IDs and tool bindings to copy into `manager.json`. This mutates the configured Envai workspace/account; merely building or starting this branch does not run setup. Partial failures print the already-created identities and stop; inspect them before retrying to avoid duplicate resources. Setup does not execute inference and cannot verify provider availability. A saved requested model is not proof of the effective model used by an upstream resolver.
 
 For a staging simulation fixture, `manager-setup` accepts an optional exact `simulation_lid`. It creates a real CEO team with root `simulated-smidr`, coder `simulated-coder`, and a reviewer using a provider model from the server catalog, after capability and catalog checks that run before any remote mutation. See [Simulated CEO Lid setup](simulation.md) and the `setup-simulation.example.json` example.
+
+For production local-first execution with a signed-in ChatGPT plan account, `manager-setup` accepts `local_first_lid`. See [Local-first ChatGPT plan guide](local-first.md), [local-account-cli.md](local-account-cli.md), [setup-local-first.example.json](setup-local-first.example.json), and [manager-local-first.example.json](manager-local-first.example.json).
 
 ### Model identity
 

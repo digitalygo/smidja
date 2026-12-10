@@ -45,6 +45,12 @@ type Deps struct {
 
 	AuthOptions func(provider string) oauth.Options
 
+	NewPlanAccount func(dir string) (planAccount, error)
+
+	NewPlanCatalog func(accessToken func(context.Context) (string, error)) (planCatalogClient, error)
+
+	OpenBrowser func(string) error
+
 	Bundle sdk.Bundle
 
 	BuildInfo sdk.BuildInfo
@@ -200,6 +206,7 @@ func buildIdentity(d *Deps) buildinfo.Info {
 }
 
 var subcommands = map[string]bool{
+	"plan-models":   true,
 	"manager-setup": true,
 	"manager":       true,
 	"client":        true,
@@ -228,6 +235,8 @@ func runSubcommand(name string, args []string, d *Deps) error {
 		return runVersion(args, d)
 	case "auth":
 		return runAuth(args, d)
+	case "plan-models":
+		return runPlanModels(args, d)
 	case "import":
 		return runImport(args, d)
 	case "update":
@@ -279,9 +288,11 @@ flags:
 
 subcommands:
   manager  run the Web UI manager using --config path.json
-  manager-setup  explicitly register the remote Smidr and namespaced tools
+  manager-setup  explicitly register the remote Smidr and namespaced tools (add local_first_lid for local-first)
   client   expose local tools to a manager using --config path.json
   auth     manage provider credentials
+  plan-models  list model slugs available to the signed-in ChatGPT plan
+           account (alias for auth models chatgpt-plan)
   gateway  run the headless gateway (Telegram + local web server)
   import   import Pi sessions into the session store
   pkg      manage optional packages (install, list, inspect, activate,

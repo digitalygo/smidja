@@ -25,7 +25,44 @@ func (s *Store) StartSessionTurnWithModelAndSource(id, requestID, text, model, s
 	return s.StartSessionTurnWithModelSourceAndRelay(id, requestID, text, model, source, false)
 }
 func (s *Store) StartSessionTurnWithModelSourceAndRelay(id, requestID, text, model, source string, relay bool) (Session, error) {
-	return s.changeSession(event{Type: "session.turn_started", SessionID: id, RequestID: requestID, Text: text, Model: model, Source: source, Relay: relay})
+	return s.StartSessionTurnWithModelSourceRelayAndPlanMode(id, requestID, text, model, source, relay, "")
+}
+func (s *Store) StartSessionTurnWithModelSourceRelayAndPlanMode(id, requestID, text, model, source string, relay bool, planMode string) (Session, error) {
+	return s.changeSession(event{Type: "session.turn_started", SessionID: id, RequestID: requestID, Text: text, Model: model, Source: source, PlanMode: planMode, Relay: relay})
+}
+func (s *Store) CompleteLocalSessionTurn(id, requestID, output string) (Session, error) {
+	return s.changeSession(event{Type: "session.local_turn_completed", SessionID: id, RequestID: requestID, Text: output})
+}
+
+const MaxLocalChildResultBytes = 1 << 20
+
+const MaxLocalChildResults = 128
+
+func (s *Store) RecordLocalChildResult(sessionID, requestID, member, agent, model, text string) (Session, error) {
+	return s.changeSession(event{Type: "session.local_child_result", SessionID: sessionID, RequestID: requestID, Member: member, Agent: agent, Model: model, Text: text})
+}
+
+func reduceLocalChildResult(session *Session, e event) error {
+	if strings.TrimSpace(e.Member) == "" || e.Member != strings.TrimSpace(e.Member) || len(e.Member) > 255 {
+		return ErrConflict
+	}
+	if e.Agent != "" && (e.Agent != strings.TrimSpace(e.Agent) || len(e.Agent) > 255) {
+		return ErrConflict
+	}
+	if e.Model == "" || envai.ValidateTurnModel(e.Model) != nil {
+		return ErrConflict
+	}
+	if strings.TrimSpace(e.Text) == "" || len(e.Text) > MaxLocalChildResultBytes {
+		return ErrConflict
+	}
+	if session.Turn != nil && e.RequestID != "" && e.RequestID != session.Turn.RequestID {
+		return ErrConflict
+	}
+	session.LocalChildResults = append(session.LocalChildResults, LocalChildResult{RequestID: e.RequestID, Member: e.Member, Agent: e.Agent, Model: e.Model, Text: e.Text, At: e.At})
+	if len(session.LocalChildResults) > MaxLocalChildResults {
+		session.LocalChildResults = append([]LocalChildResult(nil), session.LocalChildResults[len(session.LocalChildResults)-MaxLocalChildResults:]...)
+	}
+	return nil
 }
 func (s *Store) AttachSessionTurn(id, requestID, chatID, turnID string) (Session, error) {
 	return s.changeSession(event{Type: "session.turn_attached", SessionID: id, RequestID: requestID, ChatID: chatID, TurnID: turnID})
@@ -75,17 +112,41 @@ func reduceSessionTurn(session *Session, e event) error {
 		if e.Relay && e.Source != "project" {
 			return ErrConflict
 		}
+		switch e.PlanMode {
+		case "":
+		case PlanModeLive, PlanModeSimulation:
+			if e.Source != "chatgpt_plan" || e.Model == "" || e.Relay {
+				return ErrConflict
+			}
+		default:
+			return ErrConflict
+		}
 		if e.Model != "" && envai.ValidateTurnModel(e.Model) != nil {
 			return ErrConflict
 		}
-		session.Turn = &SessionTurn{RequestID: e.RequestID, Status: "submitting", Model: e.Model, Source: e.Source, Relay: e.Relay}
-		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-user", Role: "user", Content: e.Text, ChatID: session.ChatID, At: e.At})
+		session.Turn = &SessionTurn{RequestID: e.RequestID, Status: "submitting", Model: e.Model, Source: e.Source, PlanMode: e.PlanMode, Relay: e.Relay}
+		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-user", Role: "user", Content: e.Text, ChatID: session.ChatID, LocalInitiated: true, At: e.At})
 		return nil
 	}
 	if turn == nil || turn.RequestID != e.RequestID || turn.Status == Completed || turn.Status == Cancelled {
 		return ErrConflict
 	}
+	if turn.IsLivePlan() && e.Type != "session.local_turn_completed" && e.Type != "session.turn_paused" && e.Type != "session.turn_cancelled" {
+		return ErrConflict
+	}
 	switch e.Type {
+	case "session.local_turn_completed":
+		if turn.PlanMode != PlanModeLive || turn.Source != "chatgpt_plan" || turn.Status != "submitting" || strings.TrimSpace(e.Text) == "" {
+			return ErrConflict
+		}
+		if turn.OutputRecorded && turn.Output != e.Text {
+			return ErrConflict
+		}
+		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-assistant", Role: "assistant", Content: e.Text, ChatID: session.ChatID, LocalInitiated: true, At: e.At})
+		turn.Output = e.Text
+		turn.OutputRecorded = true
+		turn.Status = Completed
+		turn.Reason = ""
 	case "session.turn_attached":
 		if turn.Status != "submitting" || e.ChatID == "" || e.TurnID == "" || (session.ChatID != "" && session.ChatID != e.ChatID) {
 			return ErrConflict
@@ -103,7 +164,7 @@ func reduceSessionTurn(session *Session, e event) error {
 		if turn.Status != Running || turn.TurnID == "" || (turn.OutputRecorded && turn.Output != e.Text) {
 			return ErrConflict
 		}
-		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-assistant", Role: "assistant", Content: e.Text, ChatID: session.ChatID, TurnID: turn.TurnID, At: e.At})
+		session.Messages = append(session.Messages, Message{ID: e.RequestID + "-assistant", Role: "assistant", Content: e.Text, ChatID: session.ChatID, TurnID: turn.TurnID, LocalInitiated: true, At: e.At})
 		turn.Output = e.Text
 		turn.OutputRecorded = true
 		turn.Status = Completed

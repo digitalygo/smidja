@@ -26,12 +26,16 @@ type TeamMaterialization struct {
 	TeamID         string            `json:"team_id,omitempty"`
 	OrchestratorID string            `json:"orchestrator_id,omitempty"`
 	AgentIDs       map[string]string `json:"agent_ids"`
+	AgentNames     map[string]string `json:"agent_names,omitempty"`
 }
 
 var remoteToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,254}$`)
 
 type materializationPolicy struct {
 	calculatorPermissionAgents map[string]bool
+	allowedNativeTools         map[string]bool
+	nativePermissionTools      bool
+	strictToolEcho             bool
 }
 
 func MaterializeTeam(ctx context.Context, remote TeamMaterializer, namespace, revision string, team privateconfig.Team, toolRefs map[string]string) (TeamMaterialization, error) {
@@ -39,7 +43,7 @@ func MaterializeTeam(ctx context.Context, remote TeamMaterializer, namespace, re
 }
 
 func materializeTeam(ctx context.Context, remote TeamMaterializer, namespace, revision string, team privateconfig.Team, toolRefs map[string]string, policy materializationPolicy) (TeamMaterialization, error) {
-	result := TeamMaterialization{Namespace: namespace, Revision: revision, AgentIDs: map[string]string{}}
+	result := TeamMaterialization{Namespace: namespace, Revision: revision, AgentIDs: map[string]string{}, AgentNames: map[string]string{}}
 	if remote == nil || !bootstrapNamespace.MatchString(namespace) || revision == "" || strings.TrimSpace(team.Name) == "" || len(team.Agents) == 0 {
 		return result, errors.New("Lid materialization requires namespace, revision, name and at least one agent")
 	}
@@ -83,15 +87,31 @@ func materializeTeam(ctx context.Context, remote TeamMaterializer, namespace, re
 		if policy.calculatorPermissionAgents[agent.Name] {
 			input.Permissions = map[string]bool{planinference.SimulatorCalculatorTool: true}
 		}
+		allowedNative := policy.allowedNativeTools
+		if allowedNative == nil {
+			allowedNative = map[string]bool{planinference.SimulatorCalculatorTool: true}
+		}
+		if policy.nativePermissionTools {
+			input.Permissions = map[string]bool{}
+		}
 		nativeSeen := map[string]bool{}
 		for _, tool := range agent.NativeTools {
-			if tool != planinference.SimulatorCalculatorTool {
+			if !allowedNative[tool] {
 				return result, fmt.Errorf("agent %s native tool %s is not a supported native tool", agent.Name, tool)
 			}
-			if !nativeSeen[tool] {
-				input.ToolsEnabled = append(input.ToolsEnabled, envai.ToolReference{Name: tool})
-				nativeSeen[tool] = true
+			if nativeSeen[tool] {
+				continue
 			}
+			nativeSeen[tool] = true
+			if policy.nativePermissionTools {
+				permission, ok := localFirstNativePermissionByTool[tool]
+				if !ok {
+					return result, fmt.Errorf("agent %s native tool %s is not a supported native tool", agent.Name, tool)
+				}
+				input.Permissions[permission] = true
+				continue
+			}
+			input.ToolsEnabled = append(input.ToolsEnabled, envai.ToolReference{Name: tool})
 		}
 		inputs = append(inputs, input)
 	}
@@ -110,6 +130,7 @@ func materializeTeam(ctx context.Context, remote TeamMaterializer, namespace, re
 	roster := make([]map[string]string, 0, len(inputs)-1)
 	for index := range inputs {
 		inputs[index].Name = fmt.Sprintf("%s_a%d", prefix, index)
+		result.AgentNames[team.Agents[index].Name] = inputs[index].Name
 		if index > 0 {
 			roster = append(roster, map[string]string{"role": team.Agents[index].Name, "agent_name": inputs[index].Name})
 		}
@@ -133,8 +154,21 @@ func materializeTeam(ctx context.Context, remote TeamMaterializer, namespace, re
 				return result, errors.New("materialized plan agent config mismatch; inspect remote resource")
 			}
 		}
-		if input.Permissions != nil && (len(agent.Permissions) != 1 || !agent.Permissions[planinference.SimulatorCalculatorTool]) {
+		if input.Permissions != nil && !permissionsEqual(agent.Permissions, input.Permissions) {
 			return result, errors.New("materialized agent permission mismatch; inspect remote resource")
+		}
+		if policy.strictToolEcho {
+			if agent.Name != input.Name || !toolReferencesEqual(agent.ToolsEnabled, input.ToolsEnabled) || !toolReferencesEqual(agent.ExternalToolsEnabled, input.ExternalToolsEnabled) {
+				return result, errors.New("materialized agent tool echo mismatch; inspect remote resource")
+			}
+			if input.Permissions == nil && len(agent.Permissions) != 0 {
+				return result, errors.New("materialized agent permission mismatch; inspect remote resource")
+			}
+			_, hasExpectedPlan := input.Config[envai.PlanModelConfigKey]
+			_, hasEchoPlan := agent.Config[envai.PlanModelConfigKey]
+			if hasExpectedPlan != hasEchoPlan {
+				return result, errors.New("materialized agent config mismatch; inspect remote resource")
+			}
 		}
 		result.AgentIDs[team.Agents[index].Name] = agent.ID
 		if index == 0 {
@@ -152,4 +186,33 @@ func materializeTeam(ctx context.Context, remote TeamMaterializer, namespace, re
 		return result, errors.New("materialized Lid returned no ID; outcome uncertain")
 	}
 	return result, nil
+}
+
+func permissionsEqual(actual, expected map[string]bool) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	for name, granted := range expected {
+		if value, ok := actual[name]; !ok || value != granted {
+			return false
+		}
+	}
+	return true
+}
+
+func toolReferencesEqual(actual, expected []envai.ToolReference) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	counts := map[string]int{}
+	for _, tool := range expected {
+		counts[tool.Name]++
+	}
+	for _, tool := range actual {
+		if counts[tool.Name] == 0 {
+			return false
+		}
+		counts[tool.Name]--
+	}
+	return true
 }

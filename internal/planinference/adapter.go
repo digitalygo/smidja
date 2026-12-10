@@ -16,7 +16,8 @@ type Driver interface {
 }
 
 type CatalogEntry struct {
-	Model string
+	Model       string
+	DisplayName string
 }
 
 type Session struct {

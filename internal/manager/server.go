@@ -16,9 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/digitalygo/smidja/internal/agent"
 	"github.com/digitalygo/smidja/internal/clientpackages"
 	"github.com/digitalygo/smidja/internal/envai"
 	"github.com/digitalygo/smidja/internal/extensiontools"
+	"github.com/digitalygo/smidja/internal/localtask"
+	"github.com/digitalygo/smidja/internal/localworkspace"
 	"github.com/digitalygo/smidja/internal/machineclient"
 	"github.com/digitalygo/smidja/internal/machinetools"
 	"github.com/digitalygo/smidja/internal/managerpackages"
@@ -57,6 +60,10 @@ type Config struct {
 	CEOPlanModel          string
 	ClassifierModel       string
 	ChatGPTPlanSimulation bool
+	LivePlan              LivePlan
+	LocalTasks            *localtask.Service
+	LocalFirstTeam        string
+	LocalWorkspace        string
 	ManagedTeams          map[string]privateconfig.Team
 	SecureCookies         bool
 	Remote                Remote
@@ -65,6 +72,8 @@ type Config struct {
 	Clients               *machineclient.Broker
 	ToolBindings          map[string]ToolBinding
 	WorkflowRuntime       WorkflowRuntime
+
+	ApprovedLocalWorkspace *localworkspace.Workspace
 }
 
 type loginSession struct {
@@ -79,6 +88,9 @@ type Server struct {
 	mu                   sync.Mutex
 	planAdapter          *planinference.Adapter
 	planDriver           *planinference.SimulatorDriver
+	localDelegationTurns map[string]localDelegationTurnRef
+	liveBoundTurns       map[string]*liveBoundAuthority
+	localFirstToolsFn    func(context.Context, managerstate.Session, string) ([]agent.Tool, error)
 	planTurns            map[string]context.CancelFunc
 	ceoPlanModelExplicit bool
 	capabilityMu         sync.Mutex
@@ -114,6 +126,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ClassifierModel == "" {
 		cfg.ClassifierModel = "openai/gpt-6-luna-decisions"
 	}
+	if cfg.LivePlan != nil && cfg.ChatGPTPlanSimulation {
+		return nil, errors.New("live plan and chatgpt_plan_simulation are mutually exclusive")
+	}
+	if cfg.LivePlan != nil && cfg.SecureCookies {
+		return nil, errors.New("live plan requires loopback listen without behind_tls_proxy")
+	}
 	ceoPlanModelExplicit := cfg.CEOPlanModel != ""
 	if cfg.CEOPlanModel != "" {
 		if err := envai.ValidateTurnModel(cfg.CEOPlanModel); err != nil {
@@ -138,7 +156,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg.ProtectedEnvironment = append(append([]string(nil), cfg.ProtectedEnvironment...), "SMIDJA_WEBHOOK_SECRET")
-	s := &Server{cfg: cfg, dynamicBindings: map[string]ToolBinding{}, sessions: map[string]loginSession{}, pending: map[string]func(context.Context){}, active: map[string]context.CancelFunc{}, planTurns: map[string]context.CancelFunc{}, ctx: ctx, cancel: cancel, ceoPlanModelExplicit: ceoPlanModelExplicit}
+	s := &Server{cfg: cfg, dynamicBindings: map[string]ToolBinding{}, sessions: map[string]loginSession{}, pending: map[string]func(context.Context){}, active: map[string]context.CancelFunc{}, planTurns: map[string]context.CancelFunc{}, localDelegationTurns: map[string]localDelegationTurnRef{}, liveBoundTurns: map[string]*liveBoundAuthority{}, ctx: ctx, cancel: cancel, ceoPlanModelExplicit: ceoPlanModelExplicit}
 	if cfg.ChatGPTPlanSimulation {
 		driver := planinference.NewSimulatorDriver(cfg.CEOPlanModel)
 		adapter, adapterErr := planinference.New(driver, driver.Catalog(), planinference.WithSessionProvider(func(context.Context) (planinference.Session, error) {
@@ -198,6 +216,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.S
 func (s *Server) Close() {
 	s.cancel()
 	s.mu.Lock()
+	boundOps := []*localFirstBoundToolOperation{}
+	for key, authority := range s.liveBoundTurns {
+		if authority != nil {
+			authority.revoked = true
+			if authority.op != nil {
+				boundOps = append(boundOps, authority.op)
+			}
+		}
+		delete(s.liveBoundTurns, key)
+	}
 	for key, cancel := range s.planTurns {
 		if cancel != nil {
 			cancel()
@@ -205,6 +233,9 @@ func (s *Server) Close() {
 		delete(s.planTurns, key)
 	}
 	s.mu.Unlock()
+	for _, op := range boundOps {
+		op.revokeTurnProof()
+	}
 	s.wg.Wait()
 	s.backgroundWG.Wait()
 	_ = s.cfg.Clients.Close()

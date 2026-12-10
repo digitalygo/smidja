@@ -116,13 +116,19 @@ type PhaseContext struct {
 }
 
 type Message struct {
-	ID      string    `json:"id"`
-	Role    string    `json:"role"`
-	Content string    `json:"content"`
-	ChatID  string    `json:"chat_id,omitempty"`
-	TurnID  string    `json:"turn_id,omitempty"`
-	At      time.Time `json:"at"`
+	ID             string    `json:"id"`
+	Role           string    `json:"role"`
+	Content        string    `json:"content"`
+	ChatID         string    `json:"chat_id,omitempty"`
+	TurnID         string    `json:"turn_id,omitempty"`
+	LocalInitiated bool      `json:"local_initiated,omitempty"`
+	At             time.Time `json:"at"`
 }
+
+const (
+	PlanModeLive       = "live"
+	PlanModeSimulation = "simulation"
+)
 
 type SessionTurn struct {
 	Output         string `json:"output,omitempty"`
@@ -133,22 +139,37 @@ type SessionTurn struct {
 	Reason         string `json:"reason,omitempty"`
 	Model          string `json:"model,omitempty"`
 	Source         string `json:"source,omitempty"`
+	PlanMode       string `json:"plan_mode,omitempty"`
 	Relay          bool   `json:"relay,omitempty"`
 	LastSequence   uint64 `json:"last_sequence"`
 }
 
+func (turn *SessionTurn) IsLivePlan() bool {
+	return turn != nil && turn.PlanMode == PlanModeLive
+}
+
+type LocalChildResult struct {
+	RequestID string    `json:"request_id,omitempty"`
+	Member    string    `json:"member"`
+	Agent     string    `json:"agent,omitempty"`
+	Model     string    `json:"model"`
+	Text      string    `json:"text"`
+	At        time.Time `json:"at"`
+}
+
 type Session struct {
-	AdmissionRejected bool         `json:"admission_rejected,omitempty"`
-	TeamRef           string       `json:"team_ref,omitempty"`
-	TeamID            string       `json:"team_id,omitempty"`
-	WorkflowTaskID    string       `json:"workflow_task_id,omitempty"`
-	LastSequence      uint64       `json:"last_sequence"`
-	Turn              *SessionTurn `json:"turn,omitempty"`
-	ID                string       `json:"id"`
-	Title             string       `json:"title"`
-	ChatID            string       `json:"chat_id,omitempty"`
-	Messages          []Message    `json:"messages"`
-	CreatedAt         time.Time    `json:"created_at"`
+	AdmissionRejected bool               `json:"admission_rejected,omitempty"`
+	TeamRef           string             `json:"team_ref,omitempty"`
+	TeamID            string             `json:"team_id,omitempty"`
+	WorkflowTaskID    string             `json:"workflow_task_id,omitempty"`
+	LastSequence      uint64             `json:"last_sequence"`
+	Turn              *SessionTurn       `json:"turn,omitempty"`
+	LocalChildResults []LocalChildResult `json:"local_child_results,omitempty"`
+	ID                string             `json:"id"`
+	Title             string             `json:"title"`
+	ChatID            string             `json:"chat_id,omitempty"`
+	Messages          []Message          `json:"messages"`
+	CreatedAt         time.Time          `json:"created_at"`
 }
 
 type ToolOperation struct {
@@ -184,6 +205,9 @@ type event struct {
 	Decision       Decision       `json:"decision,omitempty"`
 	Model          string         `json:"model,omitempty"`
 	Source         string         `json:"source,omitempty"`
+	Member         string         `json:"member,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
+	PlanMode       string         `json:"plan_mode,omitempty"`
 	Relay          bool           `json:"relay,omitempty"`
 	Message        *Message       `json:"message,omitempty"`
 }
