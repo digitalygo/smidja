@@ -983,3 +983,45 @@ func TestTurnPublicResponsesMalformedAndIncompleteSafe(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticatedDriverAdapterDelegatesAuthorizationWithoutFallback(t *testing.T) {
+	driver := &fakeDriver{err: classifiedError{kind: KindSessionUnavailable}}
+	adapter, err := NewAuthenticatedDriver(driver, []CatalogEntry{{Model: "tested-model"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := Request{Model: "tested-model", Messages: []*agent.Message{userMessage("hello")}}
+	if _, err := adapter.Turn(context.Background(), input); err == nil || driver.callCount() != 1 {
+		t.Fatalf("expected driver authorization failure: %v", err)
+	}
+	driver.err = nil
+	driver.msg = textMessage("response")
+	if result, err := adapter.Turn(context.Background(), input); err != nil || result.Text != "response" {
+		t.Fatalf("authenticated model result: %+v %v", result, err)
+	}
+	if _, err := (&Adapter{driver: driver}).Turn(context.Background(), input); err == nil {
+		t.Fatal("unconfigured legacy adapter bypassed authentication")
+	}
+}
+
+func TestAuthenticatedDriverAdapterKeepsRetiredToolsInHistoryOnly(t *testing.T) {
+	driver := &fakeDriver{msg: textMessage("complete")}
+	adapter, err := NewAuthenticatedDriver(driver, []CatalogEntry{{Model: "tested-model"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorCall := &agent.AssistantMessage{Role: "assistant", Content: []agent.ContentBlock{{Type: agent.BlockTypeToolCall, ID: "call_previous", Name: "retired_write", Arguments: json.RawMessage(`{}`)}}}
+	priorResult := &agent.ToolResultMessage{Role: "toolResult", ToolCallID: "call_previous", ToolName: "retired_write", Content: []agent.ContentBlock{{Type: agent.BlockTypeText, Text: "already completed"}}}
+	input := Request{Model: "tested-model", Messages: []*agent.Message{userMessage("previous"), {Assistant: priorCall}, {ToolResult: priorResult}, userMessage("next")}}
+	if result, err := adapter.Turn(context.Background(), input); err != nil || result.Text != "complete" {
+		t.Fatalf("history should not require active tool permission: %+v %v", result, err)
+	}
+	driver.msg = priorCall
+	if _, err := adapter.Turn(context.Background(), input); err == nil {
+		t.Fatal("the model was allowed a new call to the retired tool")
+	}
+	priorResult.ToolCallID = "orphaned"
+	if _, err := adapter.Turn(context.Background(), input); err == nil {
+		t.Fatal("the adapter accepted a mismatched historic tool result")
+	}
+}

@@ -116,6 +116,9 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 	root := event.Agent != nil && event.Agent.Role == "orchestrator" && (event.Agent.ParentID == nil || *event.Agent.ParentID == "")
 	switch event.Type {
 	case "task.event":
+		if isTeamsRelayTurn(session.Turn) && session.Turn.Status == managerstate.Running {
+			break
+		}
 		if s.liveDetachedToolPassive(id, event) {
 			break
 		}
@@ -135,7 +138,15 @@ func (s *Server) observeEvent(ctx context.Context, id string, event envai.Event)
 		if s.isLocalDelegationSessionTurn(session) && !active {
 			return errors.New("unsolicited tool request for a local delegation turn")
 		}
-		if err = s.handleTool(ctx, event); err != nil {
+		if isTeamsRelayTurn(session.Turn) {
+			if !active {
+				break
+			}
+			err = s.handleTeamsRelayTool(ctx, event)
+		} else {
+			err = s.handleTool(ctx, event)
+		}
+		if err != nil {
 			return err
 		}
 	case "agent.text.done":

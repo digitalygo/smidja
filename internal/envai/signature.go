@@ -55,6 +55,39 @@ func (c *Client) VerifyToolRequest(ctx context.Context, event Event) (ToolReques
 	return request, nil
 }
 
+func (c *Client) VerifyScopedToolRequest(ctx context.Context, event Event) (ToolRequest, error) {
+	request, err := event.ToolRequest()
+	if err != nil {
+		return request, err
+	}
+	scoped := request.Signature.Scoped
+	if request.Kind != "client" || scoped == nil || scoped.Version != 1 || scoped.KeyID == "" ||
+		strings.ContainsAny(event.ChatID+event.TurnID+request.CallID+request.ToolName, "\r\n") {
+		return request, errors.New("invalid scoped client tool signature input")
+	}
+	args := strings.TrimSpace(string(request.Args))
+	if !strings.HasPrefix(args, "{") || !json.Valid(request.Args) {
+		return request, errors.New("scoped client tool arguments must be an object")
+	}
+	canonical, err := jsoncanonicalizer.Transform(request.Args)
+	if err != nil {
+		return request, err
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(scoped.Value)
+	if err != nil || len(signature) != ed25519.SignatureSize {
+		return request, errors.New("invalid scoped Ed25519 signature encoding")
+	}
+	key, err := c.signingKey(ctx, scoped.KeyID)
+	if err != nil {
+		return request, err
+	}
+	payload := []byte("envai-teams:client-tool:scope:v1\n" + strings.Join([]string{event.ChatID, event.TurnID, request.CallID, request.ToolName, string(canonical)}, "\n"))
+	if !ed25519.Verify(key, payload, signature) {
+		return request, errors.New("invalid scoped client tool signature")
+	}
+	return request, nil
+}
+
 func (c *Client) signingKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	c.signing.Lock()
 	defer c.signing.Unlock()

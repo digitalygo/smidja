@@ -19,6 +19,8 @@ import (
 	"github.com/digitalygo/smidja/internal/planinference"
 )
 
+const ClientInferenceRelayFeature = "client_inference_relay"
+
 const clientInferenceSimulationFeature = "smidja_client_inference_simulation"
 
 const maxClientInferenceWorkers = 8
@@ -35,17 +37,23 @@ func isStableClientInferenceCode(code string) bool {
 }
 
 type ClientInferenceInput struct {
-	Message    string
-	RootSource string
-	RootModel  string
+	ClientTools []string
+	Live        bool
+	TurnProof   string
+	OnClose     func()
+	Message     string
+	RootSource  string
+	RootModel   string
 }
 
 type clientInferenceBegin struct {
-	Type       string `json:"type"`
-	Mode       string `json:"mode"`
-	Message    string `json:"message"`
-	RootSource string `json:"root_source"`
-	RootModel  string `json:"root_model,omitempty"`
+	ClientTools []string `json:"client_tools,omitempty"`
+	TurnProof   string   `json:"turn_proof,omitempty"`
+	Type        string   `json:"type"`
+	Mode        string   `json:"mode"`
+	Message     string   `json:"message"`
+	RootSource  string   `json:"root_source"`
+	RootModel   string   `json:"root_model,omitempty"`
 }
 
 type clientInferenceDelta struct {
@@ -125,6 +133,12 @@ func (c *Client) StartClientInference(ctx context.Context, chatID string, input 
 	if input.RootSource != "project" && input.RootSource != "chatgpt_plan" {
 		return result, errors.New("envai client inference root source must be project or chatgpt_plan")
 	}
+	if !input.Live && (input.TurnProof != "" || len(input.ClientTools) != 0) {
+		return result, errors.New("turn proof is not supported for simulation")
+	}
+	if input.Live && (input.RootSource != "chatgpt_plan" || input.RootModel == "" || !validTurnProof(input.TurnProof)) {
+		return result, errors.New("live client inference requires an exact local model and a turn proof")
+	}
 	if input.RootModel != "" {
 		if err := ValidateTurnModel(input.RootModel); err != nil {
 			return result, err
@@ -134,7 +148,14 @@ func (c *Client) StartClientInference(ctx context.Context, chatID string, input 
 	if err != nil {
 		return result, err
 	}
-	if c.simulatorDeviceToken != "" {
+	mode, feature := "simulation", clientInferenceSimulationFeature
+	if input.Live {
+		mode, feature = "live", ClientInferenceRelayFeature
+		wsURL += "-live"
+		if err := c.validateInferenceOrigin(wsURL, "live relay"); err != nil {
+			return result, err
+		}
+	} else if c.simulatorDeviceToken != "" {
 		if err := ValidateSimulatorDeviceToken(c.simulatorDeviceToken); err != nil {
 			return result, err
 		}
@@ -145,7 +166,7 @@ func (c *Client) StartClientInference(ctx context.Context, chatID string, input 
 			return result, err
 		}
 	}
-	if err := c.RequireFeatures(ctx, clientInferenceSimulationFeature); err != nil {
+	if err := c.RequireFeatures(ctx, feature); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -155,7 +176,7 @@ func (c *Client) StartClientInference(ctx context.Context, chatID string, input 
 	headers.Set("Authorization", "Bearer "+c.apiKey)
 	headers.Set("X-Envai-Contract-Version", ContractVersion)
 	headers.Set("X-Envai-Extensions", "native-tasks-v1")
-	if c.simulatorDeviceToken != "" {
+	if !input.Live && c.simulatorDeviceToken != "" {
 		headers.Set("X-Envai-Simulator-Device", c.simulatorDeviceToken)
 	}
 	dialer := &websocket.Dialer{Proxy: nil, HandshakeTimeout: 15 * time.Second, ReadBufferSize: 4096, WriteBufferSize: 4096}
@@ -179,8 +200,8 @@ func (c *Client) StartClientInference(ctx context.Context, chatID string, input 
 		conn.Close()
 		return result, ErrContractMismatch
 	}
-	session := newClientInferenceSession(ctx, conn, adapter)
-	begin := clientInferenceBegin{Type: "begin", Mode: "simulation", Message: input.Message, RootSource: input.RootSource, RootModel: input.RootModel}
+	session := newClientInferenceSession(ctx, conn, adapter, input.Live, input.OnClose)
+	begin := clientInferenceBegin{Type: "begin", Mode: mode, TurnProof: input.TurnProof, ClientTools: input.ClientTools, Message: input.Message, RootSource: input.RootSource, RootModel: input.RootModel}
 	if err := session.writeJSON(begin); err != nil {
 		session.close()
 		if ctx.Err() != nil {
@@ -293,13 +314,17 @@ func (c *Client) clientInferenceURL(chat string) (string, error) {
 }
 
 func (c *Client) validateSimulatorDeviceOrigin(wsURL string) error {
+	return c.validateInferenceOrigin(wsURL, "simulator device token")
+}
+
+func (c *Client) validateInferenceOrigin(wsURL, label string) error {
 	base, err := url.Parse(c.baseURL)
 	if err != nil || base.Host == "" || base.User != nil {
-		return errors.New("simulator device token requires a configured secure Envai origin")
+		return errors.New(label + " requires a configured secure Envai origin")
 	}
 	target, err := url.Parse(wsURL)
 	if err != nil || !strings.EqualFold(target.Host, base.Host) {
-		return errors.New("simulator device token requires the configured Envai origin")
+		return errors.New(label + " requires the configured Envai origin")
 	}
 	switch {
 	case base.Scheme == "https" && target.Scheme == "wss":
@@ -311,7 +336,7 @@ func (c *Client) validateSimulatorDeviceOrigin(wsURL string) error {
 			return nil
 		}
 	}
-	return errors.New("simulator device token requires a configured secure Envai origin")
+	return errors.New(label + " requires a configured secure Envai origin")
 }
 
 type clientInferenceSession struct {
@@ -325,13 +350,16 @@ type clientInferenceSession struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+	live      bool
+	onClose   func()
 	slots     chan struct{}
 }
 
-func newClientInferenceSession(ctx context.Context, conn *websocket.Conn, adapter *planinference.Adapter) *clientInferenceSession {
+func newClientInferenceSession(ctx context.Context, conn *websocket.Conn, adapter *planinference.Adapter, live bool, onClose func()) *clientInferenceSession {
 	conn.SetReadLimit(maximumResponseBytes)
 	sessionCtx, cancel := context.WithCancel(ctx)
 	session := &clientInferenceSession{ctx: sessionCtx, cancel: cancel, conn: conn, adapter: adapter, cancels: map[string]context.CancelFunc{}, done: make(chan struct{}), slots: make(chan struct{}, maxClientInferenceWorkers)}
+	session.live, session.onClose = live, onClose
 	go func() {
 		select {
 		case <-sessionCtx.Done():
@@ -350,6 +378,9 @@ func (s *clientInferenceSession) close() {
 			s.cancel()
 		}
 		s.cancelAll()
+		if s.onClose != nil {
+			s.onClose()
+		}
 	})
 }
 
@@ -498,12 +529,17 @@ func (s *clientInferenceSession) handleInfer(frame clientInferenceServerFrame) {
 		_ = s.writeJSON(clientInferenceError{Type: "error", ID: frame.ID, Code: string(planinference.KindCancelled)})
 		return
 	}
-	result.ToolCalls = rewriteDelegateToolCalls(result.ToolCalls, parseDelegateRoster(request.System))
+	if !s.live {
+		result.ToolCalls = rewriteDelegateToolCalls(result.ToolCalls, parseDelegateRoster(request.System))
+	}
 	toolCalls := make([]clientInferenceToolCallFrame, 0, len(result.ToolCalls))
 	for _, call := range result.ToolCalls {
 		arguments := call.Arguments
 		if len(bytes.TrimSpace(arguments)) == 0 {
 			arguments = json.RawMessage(`{}`)
+		}
+		if s.live {
+			arguments, _ = json.Marshal(string(arguments))
 		}
 		toolCalls = append(toolCalls, clientInferenceToolCallFrame{ID: call.ID, Name: call.Name, Arguments: append(json.RawMessage(nil), arguments...)})
 	}

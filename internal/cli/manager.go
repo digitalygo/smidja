@@ -46,6 +46,7 @@ type managerFileConfig struct {
 	CEOPlanModel            string                         `json:"ceo_plan_model"`
 	ClassifierModel         string                         `json:"classifier_model"`
 	ChatGPTPlanSimulation   bool                           `json:"chatgpt_plan_simulation"`
+	ChatGPTPlanRelay        bool                           `json:"chatgpt_plan_relay,omitempty"`
 	ChatGPTPlanEnabled      bool                           `json:"chatgpt_plan_enabled"`
 	LocalWorkspace          string                         `json:"local_workspace,omitempty"`
 	LocalFirstTeam          string                         `json:"local_first_team,omitempty"`
@@ -203,6 +204,9 @@ func validateManagerListen(cfg *managerFileConfig) error {
 func validateManagerPlanConfig(cfg *managerFileConfig, d *Deps) (string, error) {
 	if cfg.ChatGPTPlanEnabled && cfg.ChatGPTPlanSimulation {
 		return "", errors.New("chatgpt_plan_enabled and chatgpt_plan_simulation are mutually exclusive")
+	}
+	if cfg.ChatGPTPlanRelay && (!cfg.ChatGPTPlanEnabled || cfg.LocalWorkspace == "" || cfg.LocalFirstTeam == "") {
+		return "", errors.New("chatgpt_plan_relay requires chatgpt_plan_enabled, local_workspace and local_first_team")
 	}
 	if !cfg.ChatGPTPlanEnabled {
 		if cfg.LocalWorkspace != "" || cfg.LocalFirstTeam != "" {
@@ -384,7 +388,7 @@ func buildManager(cfg managerFileConfig, d *Deps) (*manager.Server, *managerstat
 		store.Close()
 		return nil, nil, err
 	}
-	server, err := manager.New(manager.Config{PRReview: review, PackageRuntime: packageRuntime, LookupEnv: d.Env, ProtectedEnvironment: protectedEnvironment, Extensions: extensiontools.New(nil, serviceEnvironment(d)), Private: privateStore, Packages: packageStore, Token: token, WorkspaceID: cfg.WorkspaceID, CEOTeamID: cfg.CEOTeamID, CEOModel: cfg.CEOModel, CEOPlanModel: cfg.CEOPlanModel, ClassifierModel: cfg.ClassifierModel, ChatGPTPlanSimulation: cfg.ChatGPTPlanSimulation, LivePlan: livePlan, LocalTasks: localTasks, LocalWorkspace: localWorkspace, ApprovedLocalWorkspace: cfg.approvedLocalWorkspace, LocalFirstTeam: cfg.LocalFirstTeam, ManagedTeams: cfg.ManagedTeams, SecureCookies: cfg.BehindTLSProxy, Remote: remote, Store: store, Tools: machinetools.New(machinetools.Config{Environment: serviceEnvironment(d)}), Clients: broker, ToolBindings: cfg.ToolBindings})
+	server, err := manager.New(manager.Config{PRReview: review, PackageRuntime: packageRuntime, LookupEnv: d.Env, ProtectedEnvironment: protectedEnvironment, Extensions: extensiontools.New(nil, serviceEnvironment(d)), Private: privateStore, Packages: packageStore, Token: token, WorkspaceID: cfg.WorkspaceID, CEOTeamID: cfg.CEOTeamID, CEOModel: cfg.CEOModel, CEOPlanModel: cfg.CEOPlanModel, ClassifierModel: cfg.ClassifierModel, ChatGPTPlanSimulation: cfg.ChatGPTPlanSimulation, LivePlan: livePlan, ChatGPTPlanRelay: cfg.ChatGPTPlanRelay, LocalTasks: localTasks, LocalWorkspace: localWorkspace, ApprovedLocalWorkspace: cfg.approvedLocalWorkspace, LocalFirstTeam: cfg.LocalFirstTeam, ManagedTeams: cfg.ManagedTeams, SecureCookies: cfg.BehindTLSProxy, Remote: remote, Store: store, Tools: machinetools.New(machinetools.Config{Environment: serviceEnvironment(d)}), Clients: broker, ToolBindings: cfg.ToolBindings})
 	if err != nil {
 		privateStore.Close()
 		packageStore.Close()

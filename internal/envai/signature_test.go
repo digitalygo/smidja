@@ -88,3 +88,58 @@ func TestVerifyDetachedToolRequest(t *testing.T) {
 		t.Fatal("accepted invalid JSON")
 	}
 }
+
+func TestVerifyScopedToolRequestRejectsLegacyReplay(t *testing.T) {
+	public, private, _ := ed25519.GenerateKey(nil)
+	encode := func(raw []byte) string { return base64.RawURLEncoding.EncodeToString(raw) }
+	client := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"keys":[{"kid":"test","kty":"OKP","crv":"Ed25519","alg":"EdDSA","x":%q}]}`, encode(public))
+	})
+	args := json.RawMessage(`{"z":1,"a":"hello"}`)
+	canonical := `{"a":"hello","z":1}`
+	signature := Signature{Alg: "EdDSA", KeyID: "test", Value: encode(ed25519.Sign(private, []byte("call\nread\n"+canonical)))}
+	makeEvent := func(chat, turn string, sig Signature) Event {
+		data, _ := json.Marshal(ToolRequest{CallID: "call", ToolName: "read", Kind: "client", Args: args, Signature: sig})
+		return Event{Type: "agent.tool.request", ChatID: chat, TurnID: turn, Agent: &Agent{InstanceID: "root"}, Data: data}
+	}
+	if _, err := client.VerifyScopedToolRequest(context.Background(), makeEvent("chat", "turn", signature)); err == nil {
+		t.Fatal("relay accepted legacy-only signature")
+	}
+	signature.Scoped = &ScopedSignature{Version: 1, KeyID: "test", Value: encode(ed25519.Sign(private, []byte("envai-teams:client-tool:scope:v1\nchat\nturn\ncall\nread\n"+canonical)))}
+	if _, err := client.VerifyScopedToolRequest(context.Background(), makeEvent("chat", "turn", signature)); err != nil {
+		t.Fatal(err)
+	}
+	for _, coord := range [][2]string{{"other", "turn"}, {"chat", "other"}} {
+		if _, err := client.VerifyScopedToolRequest(context.Background(), makeEvent(coord[0], coord[1], signature)); err == nil {
+			t.Fatalf("relay accepted changed coordinates: %v", coord)
+		}
+	}
+}
+
+func TestScopedToolSignatureRejectsMalformedInputs(t *testing.T) {
+	client := fixture(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"keys":[]}`) })
+	event := Event{Type: "agent.tool.request", ChatID: "chat", TurnID: "turn", Agent: &Agent{InstanceID: "assistant"}}
+	textArgs := json.RawMessage(`"not an object"`)
+	objectArgs := json.RawMessage(`{}`)
+	encoded := base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	for _, tc := range []struct {
+		kind   string
+		args   json.RawMessage
+		scoped ScopedSignature
+	}{
+		{"server", objectArgs, ScopedSignature{Version: 1, KeyID: "missing", Value: encoded}},
+		{"client", textArgs, ScopedSignature{Version: 1, KeyID: "missing", Value: encoded}},
+		{"client", objectArgs, ScopedSignature{Version: 2, KeyID: "missing", Value: encoded}},
+		{"client", objectArgs, ScopedSignature{Version: 1, KeyID: "missing", Value: "bad"}},
+		{"client", objectArgs, ScopedSignature{Version: 1, KeyID: "missing", Value: encoded}},
+	} {
+		event.Data, _ = json.Marshal(ToolRequest{CallID: "call", ToolName: "read", Kind: tc.kind, Args: tc.args, Signature: Signature{Alg: "EdDSA", KeyID: "legacy", Value: "legacy", Scoped: &tc.scoped}})
+		if _, err := client.VerifyScopedToolRequest(context.Background(), event); err == nil {
+			t.Fatal("malformed scoped signature accepted", tc)
+		}
+	}
+	event.Data = nil
+	if _, err := client.VerifyScopedToolRequest(context.Background(), event); err == nil {
+		t.Fatal("empty event accepted")
+	}
+}

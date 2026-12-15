@@ -510,19 +510,21 @@ func (s *Server) execLocalFirstNative(ctx context.Context, name string, raw json
 }
 
 type localFirstBoundToolOperation struct {
-	server        *Server
-	chatID        string
-	turnID        string
-	workspacePath string
-	workspace     *localworkspace.Workspace
-	policy        []string
-	member        string
-	usedCallIDs   map[string]bool
-	calls         int
-	proof         string
-	revoked       bool
-	closed        bool
-	mu            sync.RWMutex
+	teamsRelay      bool
+	allowRelayWrite bool
+	server          *Server
+	chatID          string
+	turnID          string
+	workspacePath   string
+	workspace       *localworkspace.Workspace
+	policy          []string
+	member          string
+	usedCallIDs     map[string]bool
+	calls           int
+	proof           string
+	revoked         bool
+	closed          bool
+	mu              sync.RWMutex
 }
 
 func newLocalFirstBoundToolOperation(server *Server, chatID, turnID, workspace string, policy []string, member string) *localFirstBoundToolOperation {
@@ -612,6 +614,11 @@ func (op *localFirstBoundToolOperation) boundProof() (string, bool) {
 }
 
 func (op *localFirstBoundToolOperation) currentPolicy(ctx context.Context) ([]string, bool) {
+	if op != nil && op.teamsRelay {
+		policy, err := op.server.teamsRelayRootPolicy(ctx, op.workspacePath)
+		return policy, err == nil
+	}
+
 	roster, err := op.server.localFirstRosterAt(ctx, op.workspacePath)
 	if err != nil {
 		return nil, false
@@ -727,7 +734,7 @@ func (op *localFirstBoundToolOperation) execute(ctx context.Context, request env
 	if !policyOK {
 		policy = nil
 	}
-	if !ok || !localFirstReviewerTools[canonical] || !localFirstPolicyAllows(policy, canonical) {
+	if !ok || !teamsRelayAllowsLocalTool(canonical, op.allowRelayWrite) || !localFirstPolicyAllows(policy, canonical) {
 		return fail("tool is not approved for this local operation")
 	}
 	if len(request.Args) > localFirstMaxSignedArgsBytes {
@@ -739,10 +746,16 @@ func (op *localFirstBoundToolOperation) execute(ctx context.Context, request env
 		return fail("local workspace is unavailable")
 	}
 	args, err := decodeLocalFirstReviewerArgs(canonical, request.Args)
+	if op.allowRelayWrite && (canonical == "write" || canonical == "edit") {
+		err = decodeLocalFirstArgs(&args, request.Args)
+		if args.Command != "" {
+			return fail("process execution is not approved for relay tools")
+		}
+	}
 	if err != nil {
 		return fail("invalid tool arguments")
 	}
-	result := op.workspace.Execute(ctx, canonical, localworkspace.Arguments{Path: args.Path, Pattern: args.Pattern, File: args.File, Staged: args.Staged})
+	result := op.workspace.Execute(ctx, canonical, localworkspace.Arguments{Path: args.Path, Content: args.Content, ExpectedSHA256: args.ExpectedSHA256, OldText: args.OldText, NewText: args.NewText, Pattern: args.Pattern, File: args.File, Staged: args.Staged})
 	data, err := json.Marshal(result)
 	if err != nil {
 		return fail("tool result could not be encoded")

@@ -19,6 +19,8 @@ type LivePlan interface {
 
 const (
 	planModeLive       = managerstate.PlanModeLive
+	planModeRelay      = managerstate.PlanModeRelay
+	planModeRelayWrite = managerstate.PlanModeRelayWrite
 	planModeSimulation = managerstate.PlanModeSimulation
 )
 

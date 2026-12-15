@@ -215,9 +215,16 @@ func (e Event) ToolRequest() (ToolRequest, error) {
 }
 
 type Signature struct {
-	Alg   string `json:"alg"`
-	KeyID string `json:"kid"`
-	Value string `json:"sig"`
+	Alg    string           `json:"alg"`
+	KeyID  string           `json:"kid"`
+	Value  string           `json:"sig"`
+	Scoped *ScopedSignature `json:"scoped,omitempty"`
+}
+
+type ScopedSignature struct {
+	Version int    `json:"version"`
+	KeyID   string `json:"kid"`
+	Value   string `json:"sig"`
 }
 
 type ToolReference struct {
