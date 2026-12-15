@@ -119,3 +119,34 @@ func TestTeamsInferenceRelayNeverFallsBackWhenUnavailable(t *testing.T) {
 		t.Fatalf("relay fell back to private inference: %d calls", calls)
 	}
 }
+
+func TestTeamsInferenceRelayRequiresApprovedWorkspaceAndEventStream(t *testing.T) {
+	live := newFakeLivePlan("local-model")
+	s := testServer(t, func(c *Config) {
+		c.Remote = &turnModelHTTPRemote{}
+		c.LivePlan, c.ChatGPTPlanRelay = live, true
+	})
+	if err := s.requireTeamsRelay(context.Background()); err == nil || !strings.Contains(err.Error(), "approved workspace") {
+		t.Fatalf("unapproved workspace accepted: %v", err)
+	}
+	s.cfg.LocalWorkspace, s.cfg.LocalFirstTeam = t.TempDir(), "local-team"
+	if err := s.requireTeamsRelay(context.Background()); err == nil || !strings.Contains(err.Error(), "event stream") {
+		t.Fatalf("remote without SSE accepted: %v", err)
+	}
+}
+
+func TestTeamsInferenceRelayNeverAdvertisesWriteWithoutTurnConsent(t *testing.T) {
+	s := testServer(t, func(c *Config) {
+		c.ToolBindings = map[string]ToolBinding{"read_workspace": {Name: "read"}, "edit_workspace": {Name: "edit"}, "write_workspace": {Name: "write"}, "shell": {Name: "bash"}}
+	})
+	approved := []string{"read", "edit", "write", "bash"}
+	if got := strings.Join(s.teamsRelayToolNames(approved, false), ","); got != "read_workspace" {
+		t.Fatal(got)
+	}
+	if got := strings.Join(s.teamsRelayToolNames(approved, true), ","); got != "edit_workspace,read_workspace,write_workspace" {
+		t.Fatal(got)
+	}
+	if got := strings.Join(s.teamsRelayToolNames([]string{"read"}, true), ","); got != "read_workspace" {
+		t.Fatal(got)
+	}
+}
