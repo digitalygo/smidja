@@ -405,7 +405,18 @@ func TestObserverExplicitStreamErrorSanitized(t *testing.T) {
 			}
 			<-remote.calls
 			remote.failures <- tc.err
-			awaitWatch(t, func() bool { return getChat(t, s, session.ID).Turn.Status == managerstate.Paused })
+			awaitWatch(t, func() bool {
+				observed := getChat(t, s, session.ID)
+				if observed.Turn.Status != managerstate.Paused {
+					return false
+				}
+				for _, message := range observed.Messages {
+					if message.Role == "system" {
+						return true
+					}
+				}
+				return false
+			})
 			saved := getChat(t, s, session.ID)
 			if !strings.Contains(saved.Turn.Reason, tc.want) {
 				t.Fatal(saved.Turn.Reason)
