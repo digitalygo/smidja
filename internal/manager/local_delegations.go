@@ -232,6 +232,11 @@ func (s *Server) startLocalDelegationTurn(session managerstate.Session, requestI
 		return s.handleLocalDelegationAssign(ctx, session, snapshot, assign)
 	}
 	begin := envai.LocalDelegationBegin{Message: message, Model: model, Members: snapshot.beginMembers(), TurnProof: authority.proof}
+	if s.cfg.LocalDelegationShareFinalResult {
+		begin.FinalResult = func(ctx context.Context, assign envai.LocalDelegationAssign) (string, bool) {
+			return s.runLocalDelegationAssign(ctx, session, snapshot, assign)
+		}
+	}
 	begin.OnClose = func() {
 		s.mu.Lock()
 		if authority != nil {
@@ -259,38 +264,43 @@ func (s *Server) startLocalDelegationTurn(session managerstate.Session, requestI
 }
 
 func (s *Server) handleLocalDelegationAssign(ctx context.Context, session managerstate.Session, snapshot *localDelegationSnapshot, assign envai.LocalDelegationAssign) bool {
+	_, completed := s.runLocalDelegationAssign(ctx, session, snapshot, assign)
+	return completed
+}
+
+func (s *Server) runLocalDelegationAssign(ctx context.Context, session managerstate.Session, snapshot *localDelegationSnapshot, assign envai.LocalDelegationAssign) (string, bool) {
 	if ctx == nil || snapshot == nil || snapshot.bound == nil {
-		return false
+		return "", false
 	}
 	member, ok := snapshot.byAgent[assign.Agent]
 	if !ok {
-		return false
+		return "", false
 	}
 	if assign.Model == "" || assign.Model != member.model {
-		return false
+		return "", false
 	}
 	if strings.TrimSpace(assign.Task) == "" || len(assign.Task) > localFirstMaxArgsBytes {
-		return false
+		return "", false
 	}
 	if localFirstDepth(ctx) >= localFirstMaxDepth {
-		return false
+		return "", false
 	}
 	childCtx, cancel := context.WithTimeout(ctx, localDelegationAssignTimeout)
 	defer cancel()
 	member.tools = withoutLocalFirstBashTools(member.tools)
 	output, err := s.runLocalFirstChildPinnedWorkspace(withLocalFirstDepth(childCtx, localFirstDepth(ctx)+1), session, member, assign.Task, snapshot.bound)
 	if err != nil {
-		return false
+		return "", false
 	}
 	if strings.TrimSpace(output) == "" {
-		return false
+		return "", false
 	}
 	requestID := ""
 	if session.Turn != nil {
 		requestID = session.Turn.RequestID
 	}
 	if err := s.recordLocalChildResult(session, requestID, member, output); err != nil {
-		return false
+		return "", false
 	}
-	return true
+	return output, true
 }

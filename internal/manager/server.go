@@ -75,6 +75,8 @@ type Config struct {
 	WorkflowRuntime       WorkflowRuntime
 
 	ApprovedLocalWorkspace *localworkspace.Workspace
+
+	LocalDelegationShareFinalResult bool
 }
 
 type loginSession struct {

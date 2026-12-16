@@ -573,3 +573,73 @@ func TestLocalDelegationProtocolViolationClosesSession(t *testing.T) {
 		t.Fatalf("handler calls = %d", handlerCalls.Load())
 	}
 }
+
+func TestStartLocalDelegationsFinalResult(t *testing.T) {
+	const answer = "Risposta finale: è pronto."
+	serverDone := make(chan struct{})
+	server := newLocalDelegationServer(t, localDelegationCaps(), func(conn *websocket.Conn) {
+		defer close(serverDone)
+		begin := readLocalDelegationFrame(t, conn)
+		if begin["share_final_result"] != true || begin["turn_proof"] == "" {
+			t.Errorf("missing final-result opt-in or turn proof")
+		}
+		wsWrite(t, conn, map[string]any{"type": "accepted", "turn_id": "turn-1"})
+		for _, tc := range []struct {
+			id, status string
+		}{{"valid", "completed"}, {"failed", "failed"}, {"large", "failed"}, {"blank", "failed"}, {"invalid-utf8", "failed"}} {
+			wsWrite(t, conn, map[string]any{"type": "assign", "id": tc.id, "agent": "wrapped-coder", "model": "local/coder-model", "task": "do it"})
+			got := readLocalDelegationFrame(t, conn)
+			result, reported := got["result"]
+			if got["type"] != "done" || got["id"] != tc.id || got["status"] != tc.status {
+				t.Errorf("unexpected receipt for %s", tc.id)
+			}
+			if tc.id == "valid" && (len(got) != 4 || result != answer) {
+				t.Error("completed frame did not carry exactly the final answer")
+			}
+			if tc.id != "valid" && (len(got) != 3 || reported) {
+				t.Errorf("failed frame %s carried content", tc.id)
+			}
+		}
+	})
+	begin := localDelegationTestBegin()
+	begin.TurnProof = strings.Repeat("X", 43)
+	begin.FinalResult = func(_ context.Context, assign LocalDelegationAssign) (string, bool) {
+		switch assign.ID {
+		case "valid":
+			return answer, true
+		case "large":
+			return strings.Repeat("x", maxLocalDelegationResultBytes+1), true
+		case "blank":
+			return "  ", true
+		case "invalid-utf8":
+			return "\xff", true
+		default:
+			return "must stay local", false
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := server.client(t, "").StartLocalDelegations(ctx, "chat", begin, func(context.Context, LocalDelegationAssign) bool {
+		t.Error("legacy receipt-only handler ran on opt-in turn")
+		return false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-serverDone:
+	case <-ctx.Done():
+		t.Fatal("no final-result frames")
+	}
+}
+
+func TestStartLocalDelegationsFinalResultRequiresProof(t *testing.T) {
+	server := newLocalDelegationServer(t, localDelegationCaps(), func(_ *websocket.Conn) { t.Error("dialed despite missing proof") })
+	begin := localDelegationTestBegin()
+	begin.FinalResult = func(_ context.Context, _ LocalDelegationAssign) (string, bool) { return "private", true }
+	if _, err := server.client(t, "").StartLocalDelegations(context.Background(), "chat", begin, func(context.Context, LocalDelegationAssign) bool { return false }); err == nil {
+		t.Fatal("missing proof accepted")
+	}
+	if server.dials.Load() != 0 || server.capsHit.Load() != 0 {
+		t.Fatal("made a network request despite missing proof")
+	}
+}

@@ -450,6 +450,12 @@ func TestHandleLocalDelegationAssignConcurrentValid(t *testing.T) {
 }
 
 func TestLocalDelegationProjectTurnIntegration(t *testing.T) {
+	t.Run("receipt only", func(t *testing.T) { testLocalDelegationProjectTurn(t, false) })
+	t.Run("share final result", func(t *testing.T) { testLocalDelegationProjectTurn(t, true) })
+}
+
+func testLocalDelegationProjectTurn(t *testing.T, shareFinalResult bool) {
+	t.Helper()
 	remote := newFakeLocalDelegationRemote()
 	remote.events = parentReplyEvents("turn-ld")
 	remote.releaseFollow = make(chan struct{})
@@ -459,6 +465,7 @@ func TestLocalDelegationProjectTurnIntegration(t *testing.T) {
 		return liveAssistantMessage("child output sentinel"), nil
 	}
 	s := localDelegationTestServer(t, remote, live)
+	s.cfg.LocalDelegationShareFinalResult = shareFinalResult
 	session := newChatSession(t, s)
 	if _, err := s.cfg.Store.AppendMessage(session.ID, managerstate.Message{ID: "seed", Role: "user", Content: "HISTORY-SENTINEL"}); err != nil {
 		t.Fatal(err)
@@ -472,8 +479,21 @@ func TestLocalDelegationProjectTurnIntegration(t *testing.T) {
 	if begin.Message != "Build it" || begin.Model != "" || len(begin.Members) != 1 || begin.Members[0].Agent != "wrapped-coder" || begin.Members[0].Model != "local/coder-model" {
 		t.Fatalf("begin = %+v", begin)
 	}
-	if !handler(handlerCtx, envai.LocalDelegationAssign{ID: "a1", Agent: "wrapped-coder", Model: "local/coder-model", Task: "fresh task"}) {
-		t.Fatal("valid assign must complete")
+	assign := envai.LocalDelegationAssign{ID: "a1", Agent: "wrapped-coder", Model: "local/coder-model", Task: "fresh task"}
+	if shareFinalResult {
+		if begin.FinalResult == nil {
+			t.Fatal("explicit final-result mode did not reach the client's start request")
+		}
+		if result, completed := begin.FinalResult(handlerCtx, assign); !completed || result != "child output sentinel" {
+			t.Fatalf("valid assign returned result=%q completed=%v", result, completed)
+		}
+	} else {
+		if begin.FinalResult != nil {
+			t.Fatal("receipt-only turn registered a final-result handler")
+		}
+		if !handler(handlerCtx, assign) {
+			t.Fatal("valid assign must complete")
+		}
 	}
 	if _, stream := live.counts(); stream != 1 {
 		t.Fatalf("stream calls = %d", stream)
