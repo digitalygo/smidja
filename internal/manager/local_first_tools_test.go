@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -186,6 +187,22 @@ func localFirstSession() managerstate.Session {
 	}}
 }
 
+const linuxSecureFileDescriptorError = "operation requires Linux secure file descriptors and is not supported on this platform"
+
+func assertLocalFirstConfinedWrite(t *testing.T, result agent.Result, path, expected string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if runtime.GOOS != "linux" {
+		if !result.IsError || !strings.Contains(resultText(result), linuxSecureFileDescriptorError) || !os.IsNotExist(err) {
+			t.Fatalf("unsupported workspace write was not refused: %q, read=%v", resultText(result), err)
+		}
+		return
+	}
+	if result.IsError || err != nil || string(body) != expected {
+		t.Fatalf("confined write result=%q file=%q error=%v", resultText(result), body, err)
+	}
+}
+
 func localFirstWorkspaceFixture(t *testing.T) (string, string) {
 	t.Helper()
 	workspace := t.TempDir()
@@ -196,7 +213,11 @@ func localFirstWorkspaceFixture(t *testing.T) (string, string) {
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE-SECRET-BODY"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return workspace, outside
+	canonicalWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canonicalWorkspace, outside
 }
 
 func localFirstToolServer(t *testing.T, workspace string, remote *localFirstFakeRemote, plan *localFirstFakeLivePlan) *Server {
@@ -683,13 +704,7 @@ func TestLocalFirstSandboxConfinement(t *testing.T) {
 	}
 	write := findTool(t, tools, "write")
 	result = write.Exec(context.Background(), json.RawMessage(`{"path":"created.txt","content":"made inside","expected_sha256":""}`))
-	if result.IsError {
-		t.Fatalf("confined write: %q", resultText(result))
-	}
-	body, err := os.ReadFile(filepath.Join(workspace, "created.txt"))
-	if err != nil || string(body) != "made inside" {
-		t.Fatalf("written file %q %v", body, err)
-	}
+	assertLocalFirstConfinedWrite(t, result, filepath.Join(workspace, "created.txt"), "made inside")
 	result = write.Exec(context.Background(), json.RawMessage(`{"path":"../outside-write.txt","content":"escape","expected_sha256":""}`))
 	if !result.IsError {
 		t.Fatal("write escape must be rejected")
@@ -764,12 +779,20 @@ func TestLocalFirstGitToolsStayInWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := findTool(t, rootTools, "git_status").Exec(context.Background(), json.RawMessage(`{"path":"."}`))
-	if status.IsError || !strings.Contains(resultText(status), "note.txt") {
-		t.Fatalf("git_status: %q", resultText(status))
-	}
 	diff := findTool(t, tools, "git_diff").Exec(context.Background(), json.RawMessage(`{"path":".","file":"note.txt"}`))
-	if diff.IsError || !strings.Contains(resultText(diff), "changed body") {
-		t.Fatalf("git_diff: %q", resultText(diff))
+	if runtime.GOOS != "linux" {
+		for _, result := range []agent.Result{status, diff} {
+			if !result.IsError || !strings.Contains(resultText(result), linuxSecureFileDescriptorError) || strings.Contains(resultText(result), "changed body") {
+				t.Fatalf("unsupported Git operation: %q", resultText(result))
+			}
+		}
+	} else {
+		if status.IsError || !strings.Contains(resultText(status), "note.txt") {
+			t.Fatalf("git_status: %q", resultText(status))
+		}
+		if diff.IsError || !strings.Contains(resultText(diff), "changed body") {
+			t.Fatalf("git_diff: %q", resultText(diff))
+		}
 	}
 	escape := findTool(t, tools, "git_diff").Exec(context.Background(), json.RawMessage(`{"path":".","file":"../secret.txt"}`))
 	if !escape.IsError {
@@ -1206,7 +1229,11 @@ func TestLocalFirstReviewerGitDiffWithoutRepositoryIsRefused(t *testing.T) {
 	remote.events = append([]envai.Event{{ChatID: "chat-1", TurnID: "turn-9", Sequence: 1, Type: "agent.tool.request", Data: json.RawMessage(`{}`)}}, remote.events...)
 	s := localFirstToolServer(t, workspace, remote, &localFirstFakeLivePlan{})
 	result := localFirstExecDelegate(t, s, `{"description":"Review diff","prompt":"Review it","subagent_type":"reviewer"}`)
-	if result.IsError || len(remote.submissions) != 1 || !strings.Contains(remote.submissions[0], "not approved") {
+	expected := "not approved"
+	if runtime.GOOS != "linux" {
+		expected = `"code":"unsupported_platform"`
+	}
+	if result.IsError || len(remote.submissions) != 1 || !strings.Contains(remote.submissions[0], expected) {
 		t.Fatalf("result %+v submissions %v", result, remote.submissions)
 	}
 }
@@ -1317,7 +1344,11 @@ func TestLocalFirstReviewerGitDiffRejectsMaliciousRepoConfig(t *testing.T) {
 			if result.IsError || len(remote.submissions) != 1 {
 				t.Fatalf("result %+v submissions %v", result, remote.submissions)
 			}
-			if tc.malicious {
+			if runtime.GOOS != "linux" {
+				if !strings.Contains(remote.submissions[0], `"code":"unsupported_platform"`) || strings.Contains(remote.submissions[0], "changed body") {
+					t.Fatalf("unsupported Git diff did not fail closed: %v", remote.submissions)
+				}
+			} else if tc.malicious {
 				if !strings.Contains(remote.submissions[0], "not approved") {
 					t.Fatalf("malicious config must refuse the diff: %v", remote.submissions)
 				}
@@ -1432,11 +1463,18 @@ func TestLocalFirstConfineAndGitWrappers(t *testing.T) {
 	}
 	runGit("init", "-q")
 	gitDir, err := localFirstWorkspaceGitDir(workspace, workspace)
-	if err != nil || !strings.HasSuffix(gitDir, ".git") {
-		t.Fatalf("git dir %q %v", gitDir, err)
-	}
-	if err := localFirstGitConfigSafe(workspace, workspace); err != nil {
-		t.Fatalf("benign git config safe: %v", err)
+	configErr := localFirstGitConfigSafe(workspace, workspace)
+	if runtime.GOOS != "linux" {
+		if gitDir != "" || err == nil || !strings.Contains(err.Error(), linuxSecureFileDescriptorError) || configErr == nil || !strings.Contains(configErr.Error(), linuxSecureFileDescriptorError) {
+			t.Fatalf("unsupported Git access: dir=%q err=%v config=%v", gitDir, err, configErr)
+		}
+	} else {
+		if err != nil || !strings.HasSuffix(gitDir, ".git") {
+			t.Fatalf("git dir %q %v", gitDir, err)
+		}
+		if configErr != nil {
+			t.Fatalf("benign git config safe: %v", configErr)
+		}
 	}
 	configPath := filepath.Join(workspace, ".git", "config")
 	data, err := os.ReadFile(configPath)
@@ -1506,7 +1544,14 @@ func TestLocalFirstReviewerProtectedAndScopedGitResults(t *testing.T) {
 	})
 	t.Run("unfiltered diff scoped", func(t *testing.T) {
 		submissions := runReviewer(t, "git_diff", `{"path":"."}`)
-		if !strings.Contains(submissions[0], "reviewer changed marker") || strings.Contains(submissions[0], "REVIEWER_SECRET_ENV") || strings.Contains(submissions[0], ".env") {
+		expected := "reviewer changed marker"
+		if runtime.GOOS != "linux" {
+			expected = `"code":"unsupported_platform"`
+			if strings.Contains(submissions[0], "reviewer changed marker") {
+				t.Fatalf("unsupported Git diff disclosed file contents: %v", submissions)
+			}
+		}
+		if !strings.Contains(submissions[0], expected) || strings.Contains(submissions[0], "REVIEWER_SECRET_ENV") || strings.Contains(submissions[0], ".env") {
 			t.Fatalf("submission %v", submissions)
 		}
 	})

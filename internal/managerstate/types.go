@@ -127,6 +127,8 @@ type Message struct {
 
 const (
 	PlanModeLive       = "live"
+	PlanModeRelay      = "teams_relay"
+	PlanModeRelayWrite = "teams_relay_write"
 	PlanModeSimulation = "simulation"
 )
 

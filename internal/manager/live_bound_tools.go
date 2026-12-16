@@ -184,7 +184,7 @@ func (s *Server) liveManagerGateActive() bool {
 }
 
 func liveBoundToolAllowed(binding ToolBinding, grant *liveBoundGrant) bool {
-	if grant == nil || grant.op == nil || binding.ClientID != "" || !localFirstReviewerTools[binding.Name] {
+	if grant == nil || grant.op == nil || binding.ClientID != "" || !teamsRelayAllowsLocalTool(binding.Name, grant.op.allowRelayWrite) {
 		return false
 	}
 	if !grant.op.turnProofBound() || grant.op.pinnedWorkspace() == nil {

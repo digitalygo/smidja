@@ -114,7 +114,7 @@ func reduceSessionTurn(session *Session, e event) error {
 		}
 		switch e.PlanMode {
 		case "":
-		case PlanModeLive, PlanModeSimulation:
+		case PlanModeLive, PlanModeSimulation, PlanModeRelay, PlanModeRelayWrite:
 			if e.Source != "chatgpt_plan" || e.Model == "" || e.Relay {
 				return ErrConflict
 			}

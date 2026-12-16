@@ -45,7 +45,7 @@ func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 	catalog, catalogOK := s.cfg.Remote.(chatModelCatalog)
 	_, turnOK := s.cfg.Remote.(turnModelRemote)
 	ordinaryEligible := catalogOK && turnOK
-	needCapabilities := ordinaryEligible || s.cfg.ChatGPTPlanSimulation
+	needCapabilities := ordinaryEligible || s.cfg.ChatGPTPlanSimulation || s.cfg.ChatGPTPlanRelay
 	var capabilities envai.Capabilities
 	if needCapabilities {
 		fetched, err := s.cfg.Remote.Capabilities(r.Context())
@@ -60,6 +60,9 @@ func (s *Server) chatModelsAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			capabilities = fetched
+			if s.cfg.ChatGPTPlanRelay && fetched.Has(envai.ClientInferenceRelayFeature) {
+				_, response["teams_relay_available"] = s.cfg.Remote.(clientInferenceRemote)
+			}
 			if s.simulationEligible(capabilities) {
 				response["plan_mode"] = planModeSimulation
 				response["plan_models"] = s.planModelsList()
@@ -168,6 +171,9 @@ func sanitizeExplicitTurnReason(err error) string {
 		return "remote turn admission failed"
 	}
 	if errors.Is(err, envai.ErrUnsupportedFeature) {
+		if strings.Contains(err.Error(), envai.ClientInferenceRelayFeature) {
+			return envai.ClientInferenceRelayFeature + " unavailable"
+		}
 		if strings.Contains(err.Error(), clientInferenceSimulationFeature) {
 			return clientInferenceSimulationFeature + " unavailable"
 		}

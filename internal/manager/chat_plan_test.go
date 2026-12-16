@@ -751,7 +751,7 @@ func (u *planHTTPUpstream) handler(w http.ResponseWriter, r *http.Request) {
 		u.creates++
 		u.mu.Unlock()
 		fmt.Fprint(w, `{"data":{"id":"chat","team_id":"ceo","workspace_id":"workspace"}}`)
-	case strings.HasPrefix(r.URL.Path, "/api/v1/atp/v3/chats/") && strings.HasSuffix(r.URL.Path, "/client-inference"):
+	case strings.HasPrefix(r.URL.Path, "/api/v1/atp/v3/chats/") && (strings.HasSuffix(r.URL.Path, "/client-inference") || strings.HasSuffix(r.URL.Path, "/client-inference-live")):
 		u.serveClientInference(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/atp/v3/chats/") && (strings.HasSuffix(r.URL.Path, "/messages") || strings.HasSuffix(r.URL.Path, "/messages-with-model")):
 		data, _ := io.ReadAll(r.Body)

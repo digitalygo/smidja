@@ -70,10 +70,11 @@ type Result struct {
 }
 
 type Adapter struct {
-	driver          Driver
-	models          map[string]struct{}
-	now             func() time.Time
-	sessionProvider SessionProvider
+	driver              Driver
+	models              map[string]struct{}
+	now                 func() time.Time
+	sessionProvider     SessionProvider
+	authenticatedDriver bool
 }
 
 type Option func(*Adapter)
@@ -115,10 +116,23 @@ func New(driver Driver, catalog []CatalogEntry, opts ...Option) (*Adapter, error
 			opt(a)
 		}
 	}
-	if a.sessionProvider == nil {
+	if a.sessionProvider == nil && !a.authenticatedDriver {
 		return nil, &Error{kind: KindInvalidRequest}
 	}
 	return a, nil
+}
+
+func NewAuthenticatedDriver(driver Driver, catalog []CatalogEntry) (*Adapter, error) {
+	return New(driver, catalog, func(a *Adapter) { a.authenticatedDriver = true })
+}
+
+type relayHistoryContextKey struct{}
+
+func historyToolPolicy(ctx context.Context, advertised map[string]struct{}) map[string]struct{} {
+	if ctx.Value(relayHistoryContextKey{}) == true {
+		return nil
+	}
+	return advertised
 }
 
 func (a *Adapter) Turn(ctx context.Context, req Request) (Result, error) {
@@ -131,18 +145,20 @@ func (a *Adapter) Turn(ctx context.Context, req Request) (Result, error) {
 	if a == nil || a.driver == nil {
 		return Result{}, &Error{kind: KindClientUnavailable}
 	}
-	if a.sessionProvider == nil {
-		return Result{}, &Error{kind: KindSessionUnavailable}
-	}
-	session, err := a.sessionProvider(ctx)
-	if err != nil {
-		return Result{}, classifySessionError(ctx, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return Result{}, &Error{kind: KindCancelled}
-	}
-	if !validSession(session, a.now()) {
-		return Result{}, &Error{kind: KindSessionUnavailable}
+	if !a.authenticatedDriver {
+		if a.sessionProvider == nil {
+			return Result{}, &Error{kind: KindSessionUnavailable}
+		}
+		session, err := a.sessionProvider(ctx)
+		if err != nil {
+			return Result{}, classifySessionError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return Result{}, &Error{kind: KindCancelled}
+		}
+		if !validSession(session, a.now()) {
+			return Result{}, &Error{kind: KindSessionUnavailable}
+		}
 	}
 	if _, ok := a.models[req.Model]; !ok {
 		return Result{}, &Error{kind: KindModelUnavailable}
@@ -151,7 +167,10 @@ func (a *Adapter) Turn(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := validateMessages(req.Messages, advertised); err != nil {
+	if a.authenticatedDriver {
+		ctx = context.WithValue(ctx, relayHistoryContextKey{}, true)
+	}
+	if err := validateMessages(req.Messages, historyToolPolicy(ctx, advertised)); err != nil {
 		return Result{}, err
 	}
 	turnReq := &agent.TurnRequest{
@@ -286,7 +305,7 @@ func validateAssistant(message *agent.AssistantMessage, advertised map[string]st
 			if _, exists := toolCalls[callID]; exists {
 				return &Error{kind: KindInvalidRequest}
 			}
-			if _, ok := advertised[block.Name]; !ok {
+			if _, ok := advertised[block.Name]; advertised != nil && !ok {
 				return &Error{kind: KindInvalidRequest}
 			}
 			if len(block.Arguments) > 0 && !isJSONObject(block.Arguments) {
@@ -316,7 +335,7 @@ func validateToolResult(message *agent.ToolResultMessage, advertised map[string]
 		if message.ToolName != callName {
 			return &Error{kind: KindInvalidRequest}
 		}
-		if _, ok := advertised[message.ToolName]; !ok {
+		if _, ok := advertised[message.ToolName]; advertised != nil && !ok {
 			return &Error{kind: KindInvalidRequest}
 		}
 	}

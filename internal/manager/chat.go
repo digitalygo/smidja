@@ -44,9 +44,11 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var input struct {
-			Message string          `json:"message"`
-			Model   json.RawMessage `json:"model"`
-			Source  string          `json:"source"`
+			Message         string          `json:"message"`
+			Model           json.RawMessage `json:"model"`
+			Source          string          `json:"source"`
+			TeamsRelayWrite bool            `json:"teams_relay_write"`
+			TeamsRelay      bool            `json:"teams_relay"`
 		}
 		if decode(w, r, &input, 1<<20) != nil {
 			return
@@ -58,6 +60,18 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 		source, sourceErr := parsePlanSource(input.Source)
 		if sourceErr != nil {
 			writeError(w, 400, sourceErr)
+			return
+		}
+		if input.TeamsRelayWrite && !input.TeamsRelay {
+			writeError(w, 400, errors.New("teams_relay_write requires teams_relay"))
+			return
+		}
+		if input.TeamsRelay && source != planSourceChatGPTPlan {
+			writeError(w, 400, errors.New("teams_relay requires chatgpt_plan source"))
+			return
+		}
+		if input.TeamsRelay && (!s.cfg.ChatGPTPlanRelay || s.cfg.LivePlan == nil) {
+			writeError(w, 409, errors.New("Teams inference relay is not configured"))
 			return
 		}
 		model := ""
@@ -118,7 +132,18 @@ func (s *Server) sessionAPI(w http.ResponseWriter, r *http.Request) {
 					writeError(w, 400, errors.New("model is not in the live plan catalog"))
 					return
 				}
-				session, err = s.cfg.Store.StartSessionTurnWithModelSourceRelayAndPlanMode(session.ID, randomID(), input.Message, effectiveModel, source, false, planModeLive)
+				mode := planModeLive
+				if input.TeamsRelay {
+					if err := s.requireTeamsRelay(r.Context()); err != nil {
+						writeError(w, 409, err)
+						return
+					}
+					mode = planModeRelay
+					if input.TeamsRelayWrite {
+						mode = planModeRelayWrite
+					}
+				}
+				session, err = s.cfg.Store.StartSessionTurnWithModelSourceRelayAndPlanMode(session.ID, randomID(), input.Message, effectiveModel, source, false, mode)
 			} else if !s.cfg.ChatGPTPlanSimulation || s.planAdapter == nil {
 				writeError(w, 409, errors.New("chatgpt_plan simulation is not configured"))
 				return
@@ -358,7 +383,9 @@ func (s *Server) scheduleSession(id string, recover bool) {
 			}
 			var turn envai.Turn
 			var e error
-			if isPlan || isRelay {
+			if isTeamsRelayTurn(session.Turn) {
+				turn, e = s.startTeamsRelay(session, requestID, rawText)
+			} else if isPlan || isRelay {
 				if s.planAdapter == nil {
 					fail(errors.New("chatgpt_plan simulation is not configured"))
 					return
@@ -401,6 +428,10 @@ func (s *Server) scheduleSession(id string, recover bool) {
 			return
 		}
 		if s.observeSession(id) {
+			return
+		}
+		if isTeamsRelayTurn(session.Turn) {
+			fail(errors.New("Teams inference relay chat stream unavailable"))
 			return
 		}
 		result, e := s.cfg.Remote.FollowTurn(ctx, session.ChatID, session.Turn.TurnID, int64(session.Turn.LastSequence), func(event envai.Event) error {

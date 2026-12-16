@@ -84,7 +84,7 @@ func (c *LiveClient) StreamTurn(ctx context.Context, req *agent.TurnRequest, onT
 	if err != nil {
 		return nil, err
 	}
-	if err := validateMessages(req.Messages, advertised); err != nil {
+	if err := validateMessages(req.Messages, historyToolPolicy(ctx, advertised)); err != nil {
 		return nil, err
 	}
 	payload, err := buildLivePayload(req, descriptors)

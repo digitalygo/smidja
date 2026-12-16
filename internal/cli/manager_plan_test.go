@@ -219,3 +219,16 @@ func TestManagerSimulatorDeviceTokenEnablement(t *testing.T) {
 		}
 	})
 }
+
+func TestManagerPlanRelayRequiresAnAuthenticatedLocalWorkspace(t *testing.T) {
+	for _, cfg := range []managerFileConfig{
+		{ChatGPTPlanRelay: true},
+		{ChatGPTPlanRelay: true, ChatGPTPlanEnabled: true},
+		{ChatGPTPlanRelay: true, ChatGPTPlanEnabled: true, LocalFirstTeam: "trusted"},
+		{ChatGPTPlanRelay: true, ChatGPTPlanEnabled: true, LocalWorkspace: "/workspace"},
+	} {
+		if _, err := validateManagerPlanConfig(&cfg, nil); err == nil || !strings.Contains(err.Error(), "chatgpt_plan_relay") {
+			t.Fatalf("unconfigured relay admitted: %+v %v", cfg, err)
+		}
+	}
+}

@@ -601,25 +601,13 @@ func TestBootstrapLocalFirstProductionRoundTripStartsLiveManager(t *testing.T) {
 		}
 	}
 	written := findTool(t, rootTools, "write").Exec(ctx, []byte(`{"path":"made-by-lead.txt","content":"lead made this","expected_sha256":""}`))
-	if written.IsError {
-		t.Fatalf("lead confined write failed: %q", resultText(written))
-	}
-	body, err := os.ReadFile(filepath.Join(workspace, "made-by-lead.txt"))
-	if err != nil || string(body) != "lead made this" {
-		t.Fatalf("lead written file = %q err=%v", body, err)
-	}
+	assertLocalFirstConfinedWrite(t, written, filepath.Join(workspace, "made-by-lead.txt"), "lead made this")
 	builderTools, err := server.localFirstTools(ctx, session, "builder")
 	if err != nil {
 		t.Fatal(err)
 	}
 	written = findTool(t, builderTools, "write").Exec(ctx, []byte(`{"path":"made-by-builder.txt","content":"builder made this","expected_sha256":""}`))
-	if written.IsError {
-		t.Fatalf("builder confined write failed: %q", resultText(written))
-	}
-	body, err = os.ReadFile(filepath.Join(workspace, "made-by-builder.txt"))
-	if err != nil || string(body) != "builder made this" {
-		t.Fatalf("builder written file = %q err=%v", body, err)
-	}
+	assertLocalFirstConfinedWrite(t, written, filepath.Join(workspace, "made-by-builder.txt"), "builder made this")
 	auditorTools, err := server.localFirstTools(ctx, session, "auditor")
 	if err != nil {
 		t.Fatal(err)

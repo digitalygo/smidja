@@ -54,6 +54,27 @@ Final gate details and the phase-by-phase execution ledger live in the plan unde
 - [Local-first ChatGPT plan guide](docs/revamp/local-first.md): production local-first setup with ChatGPT plan sign-in, manager configuration, and per-agent model routing
 - [Public package catalog](https://github.com/digitalygo/smidja-packages): the publisher-maintained discovery index for content packages; listing is not endorsement and installation never depends on it
 
+### Inferenza client con orchestrazione Envai Teams
+
+Con `chatgpt_plan_enabled` attivo e l’account già collegato, imposta
+`chatgpt_plan_relay: true` nella configurazione del manager e associa
+`local_workspace` e `local_first_team` alla workspace e al roster approvati.
+Serve un server Envai Teams che annunci la capability ATP v3
+`client_inference_relay`. Nella chat Smidr scegli il modello del Piano
+ChatGPT e spunta l’opzione per affidare a Envai Teams quel turno.
+
+Nel relay la risposta del modello, il messaggio e i risultati degli strumenti
+passano da Envai Teams. Le credenziali del modello restano sul client. Teams
+orchestra il turno e decide quali strumenti chiamare; per gli strumenti client,
+il manager accetta solo richieste firmate e legate al turno per binding locali
+approvati nel roster. Il relay è in sola lettura a meno che si autorizzi
+esplicitamente la modifica dei file per quel turno. Sono consentiti soltanto
+i binding `write` e `edit` già presenti nel roster e confinati alla workspace;
+la scrittura confinata è disponibile su Linux. Non è disponibile una shell. Senza la casella del relay, l’inferenza del Piano
+ChatGPT rimane nel flusso locale esistente. Una richiesta relay non passa
+automaticamente alla simulazione, alla modalità locale o al provider del
+progetto.
+
 ## License
 
 MIT. Every fork builds its own binaries; there is no central build authority.

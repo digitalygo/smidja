@@ -60,6 +60,7 @@ type Config struct {
 	CEOPlanModel          string
 	ClassifierModel       string
 	ChatGPTPlanSimulation bool
+	ChatGPTPlanRelay      bool
 	LivePlan              LivePlan
 	LocalTasks            *localtask.Service
 	LocalFirstTeam        string
@@ -125,6 +126,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.ClassifierModel == "" {
 		cfg.ClassifierModel = "openai/gpt-6-luna-decisions"
+	}
+	if cfg.ChatGPTPlanRelay && (cfg.LivePlan == nil || cfg.Remote == nil) {
+		return nil, errors.New("live client relay requires live plan and Envai Teams")
 	}
 	if cfg.LivePlan != nil && cfg.ChatGPTPlanSimulation {
 		return nil, errors.New("live plan and chatgpt_plan_simulation are mutually exclusive")
