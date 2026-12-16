@@ -232,3 +232,15 @@ func TestManagerPlanRelayRequiresAnAuthenticatedLocalWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerPlanLocalDelegationFinalResultRequiresWorkspace(t *testing.T) {
+	for _, cfg := range []managerFileConfig{
+		{LocalDelegationShareFinalResult: true},
+		{LocalDelegationShareFinalResult: true, ChatGPTPlanEnabled: true, LocalFirstTeam: "trusted"},
+		{LocalDelegationShareFinalResult: true, ChatGPTPlanEnabled: true, LocalWorkspace: "/workspace"},
+	} {
+		if _, err := validateManagerPlanConfig(&cfg, nil); err == nil || !strings.Contains(err.Error(), "local_delegation_share_final_result") {
+			t.Fatalf("unconfigured final result admitted: %v", err)
+		}
+	}
+}

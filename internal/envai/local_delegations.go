@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -23,6 +24,7 @@ const maxLocalDelegationMembers = 64
 const maxLocalDelegationTaskBytes = 1 << 20
 const maxLocalDelegationMessageBytes = 1 << 20
 const maxLocalDelegationIDBytes = 128
+const maxLocalDelegationResultBytes = 60000
 const localDelegationFrameLimit = (1 << 20) + (64 << 10)
 
 var ErrLocalDelegationHandshake = errors.New("envai local delegation handshake rejected")
@@ -34,11 +36,12 @@ type LocalDelegationMember struct {
 }
 
 type LocalDelegationBegin struct {
-	Message   string                  `json:"message"`
-	Model     string                  `json:"model,omitempty"`
-	Members   []LocalDelegationMember `json:"members"`
-	TurnProof string                  `json:"turn_proof,omitempty"`
-	OnClose   func()                  `json:"-"`
+	Message     string                                                      `json:"message"`
+	Model       string                                                      `json:"model,omitempty"`
+	Members     []LocalDelegationMember                                     `json:"members"`
+	TurnProof   string                                                      `json:"turn_proof,omitempty"`
+	OnClose     func()                                                      `json:"-"`
+	FinalResult func(context.Context, LocalDelegationAssign) (string, bool) `json:"-"`
 }
 
 type LocalDelegationAssign struct {
@@ -51,17 +54,19 @@ type LocalDelegationAssign struct {
 type LocalDelegationAssignHandler func(ctx context.Context, assign LocalDelegationAssign) bool
 
 type localDelegationBeginFrame struct {
-	Type      string                  `json:"type"`
-	Message   string                  `json:"message"`
-	Model     string                  `json:"model,omitempty"`
-	Members   []LocalDelegationMember `json:"members"`
-	TurnProof string                  `json:"turn_proof,omitempty"`
+	Type             string                  `json:"type"`
+	Message          string                  `json:"message"`
+	Model            string                  `json:"model,omitempty"`
+	Members          []LocalDelegationMember `json:"members"`
+	TurnProof        string                  `json:"turn_proof,omitempty"`
+	ShareFinalResult bool                    `json:"share_final_result,omitempty"`
 }
 
 type localDelegationDoneFrame struct {
 	Type   string `json:"type"`
 	ID     string `json:"id"`
 	Status string `json:"status"`
+	Result string `json:"result,omitempty"`
 }
 
 type localDelegationServerFrame struct {
@@ -141,7 +146,8 @@ func (c *Client) StartLocalDelegations(ctx context.Context, chatID string, begin
 	}
 	session := newLocalDelegationSession(ctx, conn, handler)
 	session.onClose = begin.OnClose
-	frame := localDelegationBeginFrame{Type: "begin", Message: begin.Message, Model: begin.Model, Members: append([]LocalDelegationMember(nil), begin.Members...), TurnProof: begin.TurnProof}
+	session.finalResult = begin.FinalResult
+	frame := localDelegationBeginFrame{Type: "begin", Message: begin.Message, Model: begin.Model, Members: append([]LocalDelegationMember(nil), begin.Members...), TurnProof: begin.TurnProof, ShareFinalResult: begin.FinalResult != nil}
 	if err := session.writeJSON(frame); err != nil {
 		session.close()
 		if ctx.Err() != nil {
@@ -190,6 +196,9 @@ func validTurnProof(proof string) bool {
 }
 
 func validateLocalDelegationBegin(begin LocalDelegationBegin) error {
+	if begin.FinalResult != nil && begin.TurnProof == "" {
+		return errors.New("envai local delegation final results require a turn proof")
+	}
 	if begin.TurnProof != "" && !validTurnProof(begin.TurnProof) {
 		return errors.New("envai local delegation turn proof is invalid")
 	}
@@ -243,21 +252,22 @@ func (c *Client) localDelegationURL(chat string) (string, error) {
 }
 
 type localDelegationSession struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	conn      *websocket.Conn
-	handler   LocalDelegationAssignHandler
-	writeMu   sync.Mutex
-	mu        sync.Mutex
-	cancels   map[string]context.CancelFunc
-	seen      map[string]bool
-	doneSent  map[string]bool
-	frames    int
-	done      chan struct{}
-	closeOnce sync.Once
-	wg        sync.WaitGroup
-	slots     chan struct{}
-	onClose   func()
+	ctx         context.Context
+	cancel      context.CancelFunc
+	conn        *websocket.Conn
+	handler     LocalDelegationAssignHandler
+	finalResult func(context.Context, LocalDelegationAssign) (string, bool)
+	writeMu     sync.Mutex
+	mu          sync.Mutex
+	cancels     map[string]context.CancelFunc
+	seen        map[string]bool
+	doneSent    map[string]bool
+	frames      int
+	done        chan struct{}
+	closeOnce   sync.Once
+	wg          sync.WaitGroup
+	slots       chan struct{}
+	onClose     func()
 }
 
 func newLocalDelegationSession(ctx context.Context, conn *websocket.Conn, handler LocalDelegationAssignHandler) *localDelegationSession {
@@ -317,7 +327,7 @@ func (s *localDelegationSession) writeJSON(value any) error {
 	return s.conn.WriteMessage(websocket.TextMessage, data)
 }
 
-func (s *localDelegationSession) writeDone(id, status string) {
+func (s *localDelegationSession) writeDone(id, status, result string) {
 	s.mu.Lock()
 	if s.doneSent[id] {
 		s.mu.Unlock()
@@ -325,7 +335,7 @@ func (s *localDelegationSession) writeDone(id, status string) {
 	}
 	s.doneSent[id] = true
 	s.mu.Unlock()
-	if err := s.writeJSON(localDelegationDoneFrame{Type: "done", ID: id, Status: status}); err != nil {
+	if err := s.writeJSON(localDelegationDoneFrame{Type: "done", ID: id, Status: status, Result: result}); err != nil {
 		s.close()
 	}
 }
@@ -397,13 +407,13 @@ func (s *localDelegationSession) admit(frame localDelegationServerFrame) bool {
 	s.seen[frame.ID] = true
 	s.mu.Unlock()
 	if !validDelegateAgentName(frame.Agent) || ValidateTurnModel(frame.Model) != nil || frame.Task == "" || len(frame.Task) > maxLocalDelegationTaskBytes {
-		s.writeDone(frame.ID, "failed")
+		s.writeDone(frame.ID, "failed", "")
 		return true
 	}
 	select {
 	case s.slots <- struct{}{}:
 	default:
-		s.writeDone(frame.ID, "failed")
+		s.writeDone(frame.ID, "failed", "")
 		return true
 	}
 	s.wg.Add(1)
@@ -429,6 +439,7 @@ func (s *localDelegationSession) handleAssign(frame localDelegationServerFrame) 
 		cancel()
 	}()
 	completed := false
+	var result string
 	func() {
 		defer func() {
 			if recover() != nil {
@@ -436,11 +447,20 @@ func (s *localDelegationSession) handleAssign(frame localDelegationServerFrame) 
 			}
 		}()
 		assign := LocalDelegationAssign{ID: frame.ID, Agent: frame.Agent, Model: frame.Model, Task: frame.Task}
-		completed = s.handler(requestCtx, assign)
+		if s.finalResult != nil {
+			result, completed = s.finalResult(requestCtx, assign)
+		} else {
+			completed = s.handler(requestCtx, assign)
+		}
 	}()
 	status := "failed"
-	if completed {
-		status = "completed"
+	if requestCtx.Err() != nil {
+		return
 	}
-	s.writeDone(frame.ID, status)
+	if completed && (s.finalResult == nil || (strings.TrimSpace(result) != "" && len(result) <= maxLocalDelegationResultBytes && utf8.ValidString(result))) {
+		status = "completed"
+	} else {
+		result = ""
+	}
+	s.writeDone(frame.ID, status, result)
 }

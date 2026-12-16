@@ -504,13 +504,24 @@ func (s *clientInferenceSession) handleInfer(frame clientInferenceServerFrame) {
 		_ = s.writeJSON(clientInferenceError{Type: "error", ID: frame.ID, Code: string(planinference.KindCancelled)})
 		return
 	}
-	request.OnText = func(delta string) {
-		if requestCtx.Err() != nil || delta == "" {
-			return
+	sendDelta := func(delta string) {
+		if requestCtx.Err() == nil && delta != "" {
+			_ = s.writeJSON(clientInferenceDelta{Type: "delta", ID: frame.ID, Delta: delta})
 		}
-		_ = s.writeJSON(clientInferenceDelta{Type: "delta", ID: frame.ID, Delta: delta})
 	}
+	request.OnText = sendDelta
+	if s.live {
+		batcher := clientInferenceDeltaBatcher{send: sendDelta}
+		request.OnText = batcher.add
+		s.finishInfer(requestCtx, frame, request, batcher.flush)
+		return
+	}
+	s.finishInfer(requestCtx, frame, request, func() {})
+}
+
+func (s *clientInferenceSession) finishInfer(requestCtx context.Context, frame clientInferenceServerFrame, request planinference.Request, flushDeltas func()) {
 	result, err := s.adapter.Turn(requestCtx, request)
+	flushDeltas()
 	if err != nil {
 		code := planinference.KindClientUnavailable
 		var planErr *planinference.Error

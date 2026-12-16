@@ -232,3 +232,14 @@ What is already verified by offline and mocked tests versus what requires your l
 | Roster intersection, privacy, and proof ledger isolation | `internal/manager/local_first_*_test.go`, `live_plan_test.go`, `live_bound_tools_test.go` | `go test ./internal/manager -run TestLocalFirst` and `go test ./internal/manager -run TestLive` | Verified offline; live OAuth/Teams pending user run |
 
 Running this workflow locally does not publish, tag, or duplicate any stable Smidja release or Homebrew formula.
+
+### Return a local delegate's final reply to the project orchestrator
+
+When the project orchestrator needs the answer to continue, set
+`"local_delegation_share_final_result": true` in the manager configuration.
+This allows the authorized project orchestrator to receive the local delegate's
+final text as an ordinary tool result (up to 60,000 UTF-8 bytes). It can use that
+text in subsequent model calls and conversation history. Intermediate stream
+chunks, reasoning, and provider credentials are not sent by this protocol.
+Leave the setting off to keep the existing status-only behavior. Enable it
+only when the Envai Teams deployment supports explicit final-result sharing.
